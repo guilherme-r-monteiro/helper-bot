@@ -1,0 +1,135 @@
+[project]
+name = "helperbot"
+version = "0.0.1"
+description = "Self-play-trained KeyForge bot for the keyteki engine."
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [
+    { name = "Guilherme Rodrigues Monteiro", email = "guilhermeromonteiro@gmail.com" },
+]
+dependencies = []
+
+[project.scripts]
+helperbot = "helperbot.__main__:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/helperbot"]
+
+[dependency-groups]
+dev = [
+    "ruff>=0.8.0",
+    "mypy>=1.13.0",
+    "pytest>=8.3.0",
+    "pytest-cov>=6.0.0",
+    "pre-commit>=4.0.0",
+    "import-linter>=2.0",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",
+    "F",
+    "W",
+    "I",
+    "N",
+    "UP",
+    "B",
+    "A",
+    "C4",
+    "PT",
+    "RET",
+    "SIM",
+    "TID",
+    "TCH",
+    "PL",
+    "RUF",
+]
+ignore = [
+    "PLR0913",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["PLR2004", "S101"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+files = ["src", "tests"]
+mypy_path = "src"
+explicit_package_bases = true
+namespace_packages = true
+
+[[tool.mypy.overrides]]
+module = "tests.*"
+disallow_untyped_decorators = false
+
+[tool.pytest.ini_options]
+minversion = "8.0"
+testpaths = ["tests"]
+addopts = [
+    "-ra",
+    "--strict-markers",
+    "--strict-config",
+    "--cov=helperbot.domain",
+    "--cov=helperbot.application",
+    "--cov-report=term-missing",
+    "--cov-fail-under=80",
+]
+markers = [
+    "slow: marks tests as slow (deselect with '-m \"not slow\"')",
+    "integration: marks integration tests requiring node subprocess",
+    "e2e: marks end-to-end tests",
+]
+
+[tool.coverage.run]
+branch = true
+source = ["helperbot.domain", "helperbot.application"]
+
+[tool.coverage.report]
+fail_under = 80
+exclude_lines = [
+    "pragma: no cover",
+    "raise NotImplementedError",
+    "if TYPE_CHECKING:",
+]
+
+[tool.importlinter]
+root_package = "helperbot"
+include_external_packages = true
+
+[[tool.importlinter.contracts]]
+name = "Hexagonal layers (domain ← application ← infrastructure)"
+type = "layers"
+layers = [
+    "helperbot.infrastructure",
+    "helperbot.application",
+    "helperbot.domain",
+]
+
+[[tool.importlinter.contracts]]
+name = "PyTorch is allowed only inside the named training-loop exception (ADR-002)"
+type = "forbidden"
+source_modules = ["helperbot"]
+forbidden_modules = ["torch"]
+unmatched_ignore_imports_alerting = "none"
+ignore_imports = [
+    "helperbot.application.usecases.train_policy -> torch",
+    "helperbot.application.usecases.train_policy -> torch.*",
+    "helperbot.infrastructure.policies.neural_policy -> torch",
+    "helperbot.infrastructure.policies.neural_policy -> torch.*",
+    "helperbot.infrastructure.policies.mcts_policy -> torch",
+    "helperbot.infrastructure.policies.mcts_policy -> torch.*",
+]

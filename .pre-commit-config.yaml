@@ -1,0 +1,66 @@
+default_language_version:
+  python: python3.12
+  node: system
+
+exclude: |
+  (?x)^(
+    keyteki/.*|
+    node/node_modules/.*|
+    python/\.venv/.*|
+    .*\.lock|
+    .*package-lock\.json
+  )$
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+      - id: check-json
+      - id: check-yaml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=1024]
+
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.15.12
+    hooks:
+      - id: ruff
+        name: ruff (python lint)
+        files: ^python/.*\.py$
+        args: [--config=python/pyproject.toml]
+      - id: ruff-format
+        name: ruff (python format)
+        files: ^python/.*\.py$
+        args: [--config=python/pyproject.toml]
+
+  - repo: local
+    hooks:
+      - id: mypy
+        name: mypy (python types)
+        language: system
+        files: ^python/(src|tests)/.*\.py$
+        pass_filenames: false
+        entry: bash -c 'cd python && uv run mypy src tests'
+
+  - repo: https://github.com/pre-commit/mirrors-prettier
+    rev: v3.1.0
+    hooks:
+      - id: prettier
+        name: prettier (node format)
+        files: ^node/.*\.(js|cjs|mjs|json|md)$
+        args: [--config=node/.prettierrc.json]
+
+  - repo: https://github.com/pre-commit/mirrors-eslint
+    rev: v8.56.0
+    hooks:
+      - id: eslint
+        name: eslint (node lint)
+        files: ^node/.*\.(js|cjs|mjs)$
+        args: [--config=node/.eslintrc.cjs]
+        additional_dependencies:
+          - eslint@8.57.1
+          - eslint-config-prettier@9.1.0
+          - eslint-plugin-prettier@5.5.5
+          - prettier@3.3.0

@@ -1,0 +1,11 @@
+# Decision Log: HelperBot
+
+| ID | Title | Status | Date |
+|---|---|---|---|
+| [001](001-stdio-jsonl-ipc.md) | Stdio JSONL framing for Python↔Node IPC | Accepted | 2026-05-05 |
+| [002](002-hexagonal-with-training-exception.md) | Hexagonal layering with one pragmatic exception for the training inner loop | Accepted | 2026-05-05 |
+| [003](003-card-identity-encoding.md) | Card-identity encoding via embedding table with deterministic vocabulary | Accepted | 2026-05-05 |
+| [004](004-continuous-interleaved-selfplay.md) | Continuous interleaved self-play and training (KataGo/Leela style) | Accepted | 2026-05-05 |
+| [005](005-pure-terminal-reward.md) | Pure terminal reward signal (+1 win / -1 loss); no intermediate shaping | Accepted | 2026-05-05 |
+| [006](006-node-subprocess-lifecycle.md) | Single persistent Node subprocess per worker, recycled every N games | Accepted | 2026-05-05 |
+| [007](007-monorepo-structure.md) | Single repository monorepo (Python + Node + keyteki source) | Accepted | 2026-05-05 |
