@@ -1,0 +1,3 @@
+[submodule "keyteki"]
+	path = keyteki
+	url = https://github.com/keyteki/keyteki.git
