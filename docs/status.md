@@ -1,26 +1,26 @@
 ---
-updated: 2026-05-05T19:00:00Z
+updated: 2026-05-05T19:45:00Z
 mode: BUILD
 phase: 1
 ---
 
 ## Current State
 
-**Mode:** BUILD (Phase 1 starting)
-**Active task:** none yet — next is `docs/tasks/backlog/1-001-jsonl-protocol-spec.md`
+**Mode:** BUILD (Phase 1 in progress on `feat/phase-1-e2e-gateway`)
+**Active task:** next is `docs/tasks/backlog/1-002-in-process-engine.md` — wrap keyteki Game directly (lift `gameflowwrapper.js`)
 **Phase:** 1 of 11 — E2E gateway (random-vs-random end-to-end through keyteki)
 **PRD status:** In Review (architecturally consumed)
 **Architecture status:** In Review (7 ADRs accepted)
 
 ## Resume Here
 
-Move `docs/tasks/backlog/1-001-jsonl-protocol-spec.md` to `docs/tasks/active/` and begin BUILD on it. Phase 1 ends when `helperbot play headless --player-a random --player-b random` completes a real keyteki game (the E2E gateway). All Phase 1 work goes on the `feat/phase-1-e2e-gateway` branch and is merged to `main` with `--no-ff` after the Phase 1 checkpoint signs off.
+`mv docs/tasks/backlog/1-002-in-process-engine.md docs/tasks/active/`. Read `keyteki/test/helpers/gameflowwrapper.js` and `keyteki/test/helpers/playerinteractionwrapper.js`. Then implement `node/src/bridge/in-process-engine.js` exposing `startGame`, `applyAction`, `closeGame`, plus `node/src/bridge/_card-data.js` loading from `keyteki/keyteki-json-data/packs/*.json`. Drive a real `Game` instance, observe via the engine's state-emit, and write `node/test/integration/in-process-engine.test.js` that runs at least one turn end-to-end. Note: nested submodule `keyteki/keyteki-json-data` was initialized earlier in this session (`git submodule update --init --recursive`) — pinned at `157795ad`.
 
 ## Last Session
 
-**What was done:** Phase 0 closed. All 8 task files (0-001 through 0-008) are in `docs/tasks/completed/`. Toolchain wired (uv/ruff/mypy/pytest with 80% scoped coverage gate; npm/eslint/prettier/vitest; keyteki pinned at upstream `d52c69bb`; CI parallel jobs; pre-commit hooks; import-linter contracts for hexagonal layers + ADR-002 torch exception). Verification chain green; HUMAN CHECKPOINT 0-008 signed off by developer. Phase 0 was committed on `feat/phase-0-foundations` and merged to `main` with `--no-ff`.
+**What was done:** Phase 0 closed and merged to `main` with `--no-ff`. Phase 1 started on `feat/phase-1-e2e-gateway`. Task 1-001 (JSONL protocol parser/emitter) implemented and reviewed: `node/src/bridge/protocol.js` + `messages.js` and `python/src/helperbot/infrastructure/adapters/_protocol.py` mirror each other; `PROTOCOL_VERSION = 1`, `BadFrameError` with 200-char truncation, 10 MB sanity bound, round-trip parametrized over all six declared message shapes (start_game, apply_action, close_game, game_started, state, error). 19 vitest + 19 pytest cases all green. Pre-commit ruff/ruff-format hooks switched to `repo: local` shell-outs (`cd python && uv run ruff …`) so per-file-ignores in `python/pyproject.toml` resolve correctly when run from repo root. Commit `68fb4ee` on `feat/phase-1-e2e-gateway`.
 
-**Why it stopped here:** Natural phase boundary. Awaiting BUILD kickoff on Phase 1 task 1-001.
+**Why it stopped here:** Natural per-task boundary mid-Phase-1.
 
 ## Blockers
 
