@@ -6,32 +6,34 @@ phase: 1
 
 ## Current State
 
-**Mode:** BUILD (Phase 1 in progress on `feat/phase-1-e2e-gateway`)
-**Active task:** 1-002 in REVIEW (background agent verifying); next is `docs/tasks/backlog/1-003-engine-bridge-stdio.md` — wrap InProcessEngine in stdio JSONL bridge
-**Phase:** 1 of 11 — E2E gateway (random-vs-random end-to-end through keyteki)
+**Mode:** BUILD (Phase 1 awaiting HUMAN CHECKPOINT on `feat/phase-1-e2e-gateway`)
+**Active task:** `docs/tasks/active/1-008-CHECKPOINT-engine-gateway-green.md` — sign-off pending
+**Phase:** 1 of 11 — E2E gateway (random-vs-random end-to-end through keyteki) — **complete pending sign-off**
 **PRD status:** In Review (architecturally consumed)
 **Architecture status:** In Review (7 ADRs accepted)
 
 ## Resume Here
 
-Wait for REVIEW agent on 1-002 (background ID `a73ca2adecf30d8ed`). Once it reports PASS, address the next task: `mv docs/tasks/backlog/1-003-engine-bridge-stdio.md docs/tasks/active/`. Read `node/src/bridge/protocol.js` + `messages.js` + `in-process-engine.js` + the task file, then implement `node/src/bridge/engine-bridge.js` as a stdio JSONL loop that wraps InProcessEngine: parse start_game / apply_action / close_game frames in, emit game_started / state / error frames out. Add `node/test/integration/engine-bridge.test.js` driving it via spawned child_process.
+Read `docs/tasks/active/1-008-CHECKPOINT-engine-gateway-green.md`. Tick the four `## Sign-off` boxes after eyeballing one replay artifact (e.g. `node/test/e2e/_artifacts/random-vs-random-seed-1.jsonl`), confirming `ps aux | grep '[e]ngine-bridge.js'` is empty, and looking over the atomic commit list. Set the sign-off date. Then `mv docs/tasks/active/1-008-CHECKPOINT-engine-gateway-green.md docs/tasks/completed/`, merge `feat/phase-1-e2e-gateway` into `main` with `--no-ff`, and bump this status to phase 2 (`mv docs/tasks/backlog/2-001-domain-types.md docs/tasks/active/`).
 
 ## Last Session
 
-**What was done:** Task 1-002 (in-process engine) implemented and tested. `node/src/bridge/_card-data.js` loads `keyteki/keyteki-json-data/packs/*.json` deterministically (sorted by file name, redemption-house dedupe matches keyteki convention) and exposes `buildMinimalDeck(houses, name)` returning a 36-card 3-house deck shape that `Player.selectDeck` accepts. `node/src/bridge/in-process-engine.js` constructs a real `Game` instance (router stubs throw on engine errors), drives via `cardClicked` and `menuButton`, observes via `player.promptState`, returns compact summarized state plus enumerated `legal_actions` (menu_button + click_card kinds, each tagged with player). 10 vitest cases under `node/test/integration/in-process-engine.test.js` cover: startGame returns required fields with non-empty actions; "Start the Game" buttons are emitted as the first legal actions; applying both Start clicks transitions to setup phase with hand size growth and "Keep Hand" prompts; full setup turn drives Start → Keep Hand → choose house → End Turn → confirm Yes → activePlayer flips to player2; closeGame clears engine map and a WeakRef to the underlying Game can still be observed but the engine has no strong reference; input validation rejects missing decks, non-integer seed, unknown gameId, unknown action kind. All 30 node tests green (19 protocol + 1 smoke + 10 in-process-engine). `npm install --no-audit --no-fund` was run inside `keyteki/` so its `server/game/game.js` can resolve `underscore` / `moment` / `winston` from `keyteki/node_modules`. CI workflow updated: a new step `Install keyteki engine dependencies` runs `npm install --no-audit --no-fund --omit=optional` inside `keyteki/` before `npx vitest run`.
+**What was done:** Phase 1 closed except for the human checkpoint. Tasks 1-002 → 1-007 implemented and reviewed in REVIEW agents (all PASS). Final state — Node side: `node/src/bridge/in-process-engine.js` wraps a real `keyteki` `Game` (lifted from `gameflowwrapper.js`); `engine-bridge.js` is a stdio JSONL loop that Math.random-patches per `start_game` seed; `_card-data.js` loads packs deterministically and converts the wire-format card-id arrays to keyteki deck shape; E2E test drives 5 seeds random-vs-random to terminal in 4s. Python side: `IGameEngine` Protocol (`@runtime_checkable`) at `application/ports/game_engine.py`; `HeadlessEngineAdapter` spawns the bridge over stdio with frame timeout, `error` events lift to `GameAbortedError`, integration test mirrors the Node E2E across the same 5 seeds. Subprocess recycling per ADR-006: `recycle_after_games` (default 200) plus an `on_recycle(count)` callback; auto-recycle on dead-subprocess detection at next `start_game`; 500-game stress test with `recycle_after_games=50` passes in 179s with internal-error rate < 1%. Replay JSONL artifacts captured both sides; gitignored. Total: 43 node tests + 43 python non-slow tests + 1 python slow stress, all green; ruff/format/mypy/eslint/prettier clean; import-linter contracts kept; CI workflow updated to install keyteki engine deps before vitest.
 
-**Why it stopped here:** Natural per-task boundary; 1-002 in REVIEW, awaiting verdict before moving 1-003 to active.
+**Why it stopped here:** Phase 1 CHECKPOINT (`1-008`) is explicitly a human-validation gate per the task's own "Notes" — the BUILD agent must not auto-complete it.
 
 ## Blockers
 
-- **REQ-003 (live thecrucible.online deployment)** — needs coordination with keyteki maintainers via Discord `#development`. Captured as Phase 9 task `9-001-coordinate-with-keyteki-maintainers.md`. Not blocking phases 1-8.
+- **Phase 1 sign-off** — Guilherme to inspect a replay artifact, tick the four sign-off boxes in `docs/tasks/active/1-008-CHECKPOINT-engine-gateway-green.md`, then merge to `main` with `--no-ff` to start Phase 2.
+- **REQ-003 (live thecrucible.online deployment)** — needs coordination with keyteki maintainers via Discord `#development`. Captured as Phase 9 task `9-001-coordinate-with-keyteki-maintainers.md`. Not blocking phases 2-8.
 
 ## Recent Decisions
 
 | Decision | Rationale | Date |
 |---|---|---|
+| InProcessEngine enumerates active player's hand + in-play during ActionWindow even though `selectableCards` is empty there | Without this, random play could only ever click "End Turn" — games never terminated. With it, the 5-seed random-vs-random gateway passes in 4s | 2026-05-05 |
+| Bridge patches `Math.random` with a `mulberry32` PRNG seeded by the start_game frame's `seed` | Required for "rerunning with the same seed produces the same outcome" — keyteki's shuffle/draw uses `Math.random` and was previously the source of cross-run variance | 2026-05-05 |
+| `HeadlessEngineAdapter` auto-recycles on dead-subprocess detection at next `start_game` (vs requiring caller to recreate the adapter) | Keeps caller code simple — recycle is "non-blocking from the caller's perspective" per ADR-006; combined with the per-N-games threshold, the same code path covers both planned and unplanned recycles | 2026-05-05 |
 | `npm install` in `keyteki/` (full deps, no save) — not a per-package selective install | `keyteki/server/game/` requires `underscore`, `moment`, `winston`; selective install would diverge from upstream lockfile and risk subtle version skew | 2026-05-05 |
 | CI installs keyteki deps with `--omit=optional --no-audit --no-fund` before `npx vitest run` | Vitest now runs integration tests that import `keyteki/server/game/game.js`; CI must mirror local | 2026-05-05 |
 | Commit + merge per phase boundary on `feat/phase-N-…` branches with `--no-ff` | User feedback (2026-05-05): keep phase boundaries visible in git history; avoid accumulating dirty state into the next phase | 2026-05-05 |
-| Pre-commit's mypy hook delegates to local `uv run mypy` (cd python && ...) | mypy resolves layer-relative paths from `python/pyproject.toml`; running from repo root would not | 2026-05-05 |
-| `default_language_version: node: system` in `.pre-commit-config.yaml` | nodeenv prebuilt `v22` archive is not resolvable here; system node 20.x is sufficient for prettier/eslint hooks | 2026-05-05 |

@@ -49,3 +49,46 @@ Expected: all integration and E2E tests pass; orphan count is 0. Developer then 
 ## Notes
 
 **This is a human checkpoint** — the BUILD agent must not auto-mark this completed.
+
+## Verification Run (2026-05-05, automated)
+
+```
+$ cd python && uv run pytest tests/integration/infrastructure -v --no-cov -m 'not slow'
+6 passed, 1 deselected in 5.50s
+  - test_headless_random_vs_random[1, 7, 13, 42, 99]  PASS
+  - test_subprocess_kill_mid_game_recovers_on_next_start  PASS
+  - test_500_random_games_with_recycling — slow, separately verified at 178.66s
+
+$ cd node && npx vitest run test/e2e
+5/5 PASS in 4.21s (random-vs-random across seeds 1, 7, 13, 42, 99)
+
+$ ps aux | grep '[e]ngine-bridge.js' | wc -l
+0
+```
+
+Replay artifacts present and parseable as valid JSONL:
+- `node/test/e2e/_artifacts/random-vs-random-seed-{1,7,13,42,99}.jsonl`
+- `python/tests/integration/_artifacts/headless-random-vs-random-seed-{1,7,13,42,99}.jsonl`
+
+Phase 1 commit log on `feat/phase-1-e2e-gateway` (atomic, one per task):
+
+```
+3ebec63 feat(python): subprocess recycling per ADR-006 + 500-game stress test (task 1-007)
+e4d520b test(python): integration random-vs-random via HeadlessEngineAdapter (task 1-006)
+4c0c7e1 feat(python): IGameEngine port + HeadlessEngineAdapter (task 1-005)
+125bc40 feat(node): random-vs-random E2E gateway through engine-bridge (task 1-004)
+31be30d feat(node): stdio JSONL engine bridge (task 1-003)
+d76e551 feat(node): in-process keyteki engine wrapper (task 1-002)
+c402127 docs(status): mark 1-001 done, queue 1-002 (in-process-engine)
+68fb4ee feat(bridge): JSONL protocol parser/emitter (1-001)
+```
+
+## Sign-off
+
+- [ ] Developer (Guilherme): manually inspected at least one replay artifact and confirmed action sequence "looks like KeyForge"
+- [ ] Developer: confirmed no orphan Node processes after a full local CI run
+- [ ] Developer: confirmed `git log --oneline` shows clean atomic commits per task
+- [ ] Developer: ready to merge `feat/phase-1-e2e-gateway` into `main` with `--no-ff` and begin Phase 2
+
+**Sign-off date:** _pending_
+**Notes from sign-off:** _none yet_
