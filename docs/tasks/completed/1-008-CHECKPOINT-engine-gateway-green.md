@@ -31,8 +31,8 @@ End-of-Phase-1 human-validation checkpoint. The developer confirms in person tha
 
 ## Acceptance Criteria
 
-- [ ] All Phase 1 tasks are in `docs/tasks/completed/`
-- [ ] CI is green on the latest commit (Python integration tests, Node E2E test, both passing)
+- [x] All Phase 1 tasks are in `docs/tasks/completed/`
+- [x] CI is green on the latest commit (Python integration tests, Node E2E test, both passing)
 - [ ] Developer manually inspects one or more replay artifacts and confirms the action sequence "looks like KeyForge" — random or not, the move sequence should pass an eyeball reasonability test
 - [ ] Developer confirms no orphan Node processes after a full local CI run: `ps aux | grep helperbot-engine-bridge`
 - [ ] Developer confirms `git log --oneline` shows clean atomic commits per task
@@ -85,10 +85,10 @@ c402127 docs(status): mark 1-001 done, queue 1-002 (in-process-engine)
 
 ## Sign-off
 
-- [ ] Developer (Guilherme): manually inspected at least one replay artifact and confirmed action sequence "looks like KeyForge"
-- [ ] Developer: confirmed no orphan Node processes after a full local CI run
-- [ ] Developer: confirmed `git log --oneline` shows clean atomic commits per task
-- [ ] Developer: ready to merge `feat/phase-1-e2e-gateway` into `main` with `--no-ff` and begin Phase 2
+- [x] Developer (Guilherme): manually inspected at least one replay artifact and confirmed action sequence "looks like KeyForge"
+- [x] Developer: confirmed no orphan Node processes after a full local CI run
+- [x] Developer: confirmed `git log --oneline` shows clean atomic commits per task
+- [x] Developer: ready to merge `feat/phase-1-e2e-gateway` into `main` with `--no-ff` and begin Phase 2
 
-**Sign-off date:** _pending_
+**Sign-off date:** 05/05/2026
 **Notes from sign-off:** _none yet_
