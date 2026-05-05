@@ -1,7 +1,7 @@
 ---
 id: 1-001
 title: JSONL bridge protocol spec + parser/emitter
-status: backlog
+status: completed
 phase: 1
 prd-ref: REQ-001
 created: 2026-05-05
@@ -55,3 +55,31 @@ cd python && uv run pytest tests/unit/infrastructure/test_protocol.py -v
 Expected: all tests pass.
 
 ## Notes
+
+## Review Notes
+
+Reviewed 2026-05-05. Verdict: **PASS**.
+
+### Acceptance criteria
+
+- [x] `PROTOCOL_VERSION = 1` is the single literal exported from `node/src/bridge/protocol.js` (line 3) and `python/src/helperbot/infrastructure/adapters/_protocol.py` (line 6). Both test suites import the constant rather than hardcoding `1` (asserted via `expect(PROTOCOL_VERSION).toBe(1)` and `assert PROTOCOL_VERSION == 1`).
+- [x] Malformed JSON raises `BadFrameError` with the offending line truncated to `≤ 200` chars. Both sides implement a `truncate` / `_truncate` helper using `TRUNCATE_AT = 200` and the trailing ellipsis. Tests exercise this with a 500-char input.
+- [x] Frames with `protocol_version: 999` are rejected with a clear mismatch message containing both expected and got values. Dedicated tests on both sides.
+- [x] Round-trip property holds for all 6 declared message shapes (`start_game`, `apply_action`, `close_game`, `game_started`, `state`, `error`). Both sides parametrize over the same fixture set.
+- [x] 10 MB upper bound enforced on both emit and parse via `Buffer.byteLength` / `len(...encode("utf-8"))`. Both sides have an oversized-frame test.
+
+### Code style spot-check
+
+No source-code comments in any of the five required files (`'use strict';` directives and `# type: ignore[arg-type]` ignores excepted as permitted).
+
+### Commands executed
+
+| Command | Exit |
+|---|---|
+| `cd node && npm test` | 0 — 20 passed (2 files) |
+| `cd python && uv run pytest tests/unit/infrastructure/test_protocol.py --no-cov -v` | 0 — 19 passed |
+| `cd python && uv run ruff check .` | 0 — All checks passed |
+| `cd python && uv run ruff format --check .` | 0 — 19 files already formatted |
+| `cd python && uv run mypy src tests` | 0 — no issues in 19 files |
+| `cd python && uv run lint-imports` | 0 — 2 contracts kept, 0 broken |
+| `cd python && uv run pytest` | 0 — 26 passed, coverage 100% |
