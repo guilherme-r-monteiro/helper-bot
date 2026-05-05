@@ -71,6 +71,49 @@ function loadCardsByCode(packsDir = PACKS_DIR) {
     return cardsByCode;
 }
 
+function archonDeckFromCardIds(cardsByCode, cardIds, name) {
+    if (!Array.isArray(cardIds) || cardIds.length === 0) {
+        throw new Error('cardIds must be a non-empty array of card-id strings');
+    }
+
+    const cardCounts = {};
+    const housesSeen = [];
+
+    for (const id of cardIds) {
+        if (typeof id !== 'string') {
+            throw new Error(`card id must be a string, got ${typeof id}`);
+        }
+        const card = cardsByCode[id];
+        if (!card) {
+            throw new Error(`unknown card id: ${id}`);
+        }
+        const houseKey = String(card.house || '').toLowerCase();
+        if (houseKey && !housesSeen.includes(houseKey)) {
+            housesSeen.push(houseKey);
+        }
+
+        if (cardCounts[id]) {
+            cardCounts[id].count += 1;
+        } else {
+            cardCounts[id] = {
+                id,
+                count: 1,
+                card: { ...card }
+            };
+        }
+    }
+
+    if (housesSeen.length > 3) {
+        throw new Error(`deck contains more than 3 houses: ${housesSeen.join(', ')}`);
+    }
+
+    return {
+        houses: housesSeen.slice(0, 3),
+        cards: Object.values(cardCounts),
+        name: name || 'archon-deck'
+    };
+}
+
 function buildMinimalDeck(cardsByCode, { houses, name }) {
     if (!Array.isArray(houses) || houses.length !== 3) {
         throw new Error('exactly three houses required');
@@ -100,8 +143,27 @@ function buildMinimalDeck(cardsByCode, { houses, name }) {
     };
 }
 
+function buildMinimalDeckIds(houses) {
+    if (!Array.isArray(houses) || houses.length !== 3) {
+        throw new Error('exactly three houses required');
+    }
+    const ids = [];
+    for (const house of houses) {
+        const fillerId = FILLER_BY_HOUSE[house];
+        if (!fillerId) {
+            throw new Error(`no filler card known for house ${house}`);
+        }
+        for (let i = 0; i < 12; i += 1) {
+            ids.push(fillerId);
+        }
+    }
+    return ids;
+}
+
 module.exports = {
     PACKS_DIR,
     loadCardsByCode,
-    buildMinimalDeck
+    buildMinimalDeck,
+    buildMinimalDeckIds,
+    archonDeckFromCardIds
 };
