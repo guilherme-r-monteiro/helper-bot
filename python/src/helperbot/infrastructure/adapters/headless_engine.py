@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 from typing import TYPE_CHECKING, Any
 
 from helperbot.application.ports.game_engine import (
@@ -13,11 +14,12 @@ from ._protocol import BadFrameError, emit_frame, parse_frame
 from ._subprocess import LineBufferedSubprocess
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
     from types import TracebackType
 
 _FRAME_TIMEOUT_SECONDS = 30.0
 _MAX_DESYNC_FRAMES = 100
+_DEFAULT_RECYCLE_AFTER_GAMES = 200
 
 
 class HeadlessEngineAdapter:
@@ -29,13 +31,29 @@ class HeadlessEngineAdapter:
         cwd: str | None = None,
         env: dict[str, str] | None = None,
         frame_timeout_seconds: float = _FRAME_TIMEOUT_SECONDS,
+        recycle_after_games: int = _DEFAULT_RECYCLE_AFTER_GAMES,
+        on_recycle: Callable[[int], None] | None = None,
     ) -> None:
+        if recycle_after_games < 1:
+            raise ValueError("recycle_after_games must be >= 1")
         self._argv = [node_executable_path, bridge_script_path]
         self._cwd = cwd
         self._env = env
         self._frame_timeout_seconds = frame_timeout_seconds
+        self._recycle_after_games = recycle_after_games
+        self._on_recycle = on_recycle
         self._proc: LineBufferedSubprocess | None = None
         self._closed = False
+        self._games_on_current_proc = 0
+        self._recycle_count = 0
+
+    @property
+    def recycle_count(self) -> int:
+        return self._recycle_count
+
+    @property
+    def games_on_current_subprocess(self) -> int:
+        return self._games_on_current_proc
 
     def __enter__(self) -> HeadlessEngineAdapter:
         self._spawn()
@@ -59,6 +77,10 @@ class HeadlessEngineAdapter:
     ) -> StateView:
         if not isinstance(seed, int):
             raise TypeError("seed must be an int")
+        if self._closed:
+            raise RuntimeError("HeadlessEngineAdapter is closed")
+        if self._proc is not None and not self._proc.is_alive():
+            self._recycle()
         proc = self._require_proc()
         handle = game_id if game_id is not None else f"game-{seed}"
         frame = {
@@ -99,10 +121,12 @@ class HeadlessEngineAdapter:
         if self._closed or self._proc is None:
             return
         frame = {"command": "close_game", "game_id": handle}
-        try:
-            self._proc.write_line(emit_frame(frame).rstrip("\n"))
-        except (RuntimeError, BrokenPipeError):
-            return
+        if self._proc.is_alive():
+            with contextlib.suppress(RuntimeError, BrokenPipeError):
+                self._proc.write_line(emit_frame(frame).rstrip("\n"))
+        self._games_on_current_proc += 1
+        if self._games_on_current_proc >= self._recycle_after_games:
+            self._recycle()
 
     def shutdown(self) -> None:
         if self._closed:
@@ -119,6 +143,18 @@ class HeadlessEngineAdapter:
         if self._proc is not None:
             return
         self._proc = LineBufferedSubprocess(self._argv, cwd=self._cwd, env=self._env)
+        self._games_on_current_proc = 0
+
+    def _recycle(self) -> None:
+        if self._proc is not None:
+            try:
+                self._proc.close(timeout=3.0)
+            finally:
+                self._proc = None
+        self._spawn()
+        self._recycle_count += 1
+        if self._on_recycle is not None:
+            self._on_recycle(self._recycle_count)
 
     def _require_proc(self) -> LineBufferedSubprocess:
         if self._closed:
