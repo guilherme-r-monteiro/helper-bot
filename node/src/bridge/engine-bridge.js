@@ -13,6 +13,7 @@ const {
 } = require('./messages.js');
 const { InProcessEngine } = require('./in-process-engine.js');
 const { loadCardsByCode, archonDeckFromCardIds } = require('./_card-data.js');
+const { patchGlobalMathRandom } = require('./_seeded-random.js');
 
 const ERROR_CODES = Object.freeze({
     BAD_FRAME: 'bad-frame',
@@ -43,6 +44,7 @@ function handleStartGame(engine, cardData, frame) {
     try {
         const deckA = archonDeckFromCardIds(cardData, frame.deck_a, `${frame.game_id}-deck-a`);
         const deckB = archonDeckFromCardIds(cardData, frame.deck_b, `${frame.game_id}-deck-b`);
+        patchGlobalMathRandom(frame.seed);
         const result = engine.startGame({
             deckA,
             deckB,

@@ -9,6 +9,7 @@ const Settings = require(path.join(KEYTEKI_ROOT, 'server', 'settings.js'));
 const PLAYER_ONE = 'player1';
 const PLAYER_TWO = 'player2';
 const WAITING_TITLE = 'waiting for opponent to take an action or pass';
+const ACTION_WINDOW_TITLE = 'choose a card to play, discard or use';
 
 class InProcessEngine {
     constructor(cardData) {
@@ -175,10 +176,26 @@ class InProcessEngine {
 
     _enumerateLegalActions(game) {
         const actions = [];
+        const seen = new Set();
+        const pushClick = (player, card) => {
+            const key = `click:${player.name}:${card.uuid}`;
+            if (seen.has(key)) {
+                return;
+            }
+            seen.add(key);
+            actions.push({
+                kind: 'click_card',
+                player: player.name,
+                cardId: card.uuid,
+                cardName: card.name,
+                location: card.location || null
+            });
+        };
+
         for (const player of game.getPlayers()) {
             const promptState = player.promptState;
-            const menuTitle = textOf(promptState.menuTitle);
-            if (menuTitle.toLowerCase() === WAITING_TITLE) {
+            const menuTitle = textOf(promptState.menuTitle).toLowerCase();
+            if (menuTitle === WAITING_TITLE) {
                 continue;
             }
 
@@ -194,13 +211,20 @@ class InProcessEngine {
             }
 
             for (const card of promptState.selectableCards || []) {
-                actions.push({
-                    kind: 'click_card',
-                    player: player.name,
-                    cardId: card.uuid,
-                    cardName: card.name,
-                    location: card.location || null
-                });
+                pushClick(player, card);
+            }
+
+            if (
+                menuTitle === ACTION_WINDOW_TITLE &&
+                game.activePlayer &&
+                game.activePlayer.name === player.name
+            ) {
+                for (const card of player.hand || []) {
+                    pushClick(player, card);
+                }
+                for (const card of player.cardsInPlay || []) {
+                    pushClick(player, card);
+                }
             }
         }
         return actions;
