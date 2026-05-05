@@ -7,7 +7,9 @@ license = { text = "MIT" }
 authors = [
     { name = "Guilherme Rodrigues Monteiro", email = "guilhermeromonteiro@gmail.com" },
 ]
-dependencies = []
+dependencies = [
+    "numpy>=2.0.0",
+]
 
 [project.scripts]
 helperbot = "helperbot.__main__:main"
