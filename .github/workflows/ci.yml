@@ -71,6 +71,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install keyteki engine dependencies
+        working-directory: keyteki
+        run: npm install --no-audit --no-fund --omit=optional
+
       - name: Lint (eslint)
         run: npx eslint .
 

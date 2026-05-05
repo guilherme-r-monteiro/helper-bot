@@ -23,20 +23,20 @@ repos:
       - id: check-added-large-files
         args: [--maxkb=1024]
 
-  - repo: https://github.com/astral-sh/ruff-pre-commit
-    rev: v0.15.12
-    hooks:
-      - id: ruff
-        name: ruff (python lint)
-        files: ^python/.*\.py$
-        args: [--config=python/pyproject.toml]
-      - id: ruff-format
-        name: ruff (python format)
-        files: ^python/.*\.py$
-        args: [--config=python/pyproject.toml]
-
   - repo: local
     hooks:
+      - id: ruff-check
+        name: ruff (python lint)
+        language: system
+        files: ^python/.*\.py$
+        pass_filenames: false
+        entry: bash -c 'cd python && uv run ruff check .'
+      - id: ruff-format
+        name: ruff (python format)
+        language: system
+        files: ^python/.*\.py$
+        pass_filenames: false
+        entry: bash -c 'cd python && uv run ruff format --check .'
       - id: mypy
         name: mypy (python types)
         language: system
