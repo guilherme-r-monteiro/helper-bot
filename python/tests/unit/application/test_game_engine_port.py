@@ -8,8 +8,8 @@ import pytest
 from helperbot.application.ports.game_engine import (
     GameHandle,
     IGameEngine,
-    Outcome,
     StateView,
+    Terminal,
 )
 
 if TYPE_CHECKING:
@@ -74,10 +74,10 @@ class TestIGameEngineProtocol:
         assert result.game_id == "game-7"
         assert result.terminal is None
 
-    def test_outcome_is_frozen(self) -> None:
-        outcome = Outcome(winner="player1", reason="keys")
+    def test_terminal_is_frozen(self) -> None:
+        terminal = Terminal(winner="player1", reason="keys")
         with pytest.raises(dataclasses.FrozenInstanceError):
-            outcome.winner = "player2"  # type: ignore[misc]
+            terminal.winner = "player2"  # type: ignore[misc]
 
     def test_state_view_is_frozen(self) -> None:
         view = StateView(game_id="g", state={}, legal_actions=(), terminal=None)

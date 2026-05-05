@@ -5,8 +5,8 @@ from typing import TYPE_CHECKING, Any
 
 from helperbot.application.ports.game_engine import (
     GameHandle,
-    Outcome,
     StateView,
+    Terminal,
 )
 from helperbot.domain.errors import GameAbortedError
 
@@ -108,7 +108,7 @@ class HeadlessEngineAdapter:
         response = self._await_event(proc, expected={"state"}, game_id=handle)
         terminal_payload = response.get("terminal")
         terminal = (
-            Outcome(
+            Terminal(
                 winner=terminal_payload.get("winner"),
                 reason=terminal_payload.get("reason"),
             )
@@ -216,7 +216,7 @@ class HeadlessEngineAdapter:
                 )
 
 
-def _state_view_from_event(frame: dict[str, Any], *, terminal: Outcome | None) -> StateView:
+def _state_view_from_event(frame: dict[str, Any], *, terminal: Terminal | None) -> StateView:
     state_payload = frame.get("state")
     if not isinstance(state_payload, dict):
         raise GameAbortedError("malformed-event", "event missing 'state' object")

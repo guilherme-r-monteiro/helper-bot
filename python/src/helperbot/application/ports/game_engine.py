@@ -11,7 +11,7 @@ LegalActions = Sequence[LegalAction]
 
 
 @dataclass(frozen=True)
-class Outcome:
+class Terminal:
     winner: str | None
     reason: str | None
 
@@ -21,7 +21,7 @@ class StateView:
     game_id: GameHandle
     state: Mapping[str, Any]
     legal_actions: LegalActions
-    terminal: Outcome | None
+    terminal: Terminal | None
 
 
 @runtime_checkable
