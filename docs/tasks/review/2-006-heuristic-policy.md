@@ -1,7 +1,7 @@
 ---
 id: 2-006
 title: HeuristicPolicy — hand-coded baseline (reaps, attacks, plays creatures)
-status: active
+status: review
 phase: 2
 prd-ref: REQ-005
 created: 2026-05-05
