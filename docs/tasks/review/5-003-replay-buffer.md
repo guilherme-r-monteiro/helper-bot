@@ -52,3 +52,7 @@ Expected: all three invocations return exit code 0. The full-suite pytest covers
 - `save` writes via `NamedTemporaryFile` + `os.replace` (same atomic pattern as `DiskEvaluationStore`). Header and capacity validations on `load` reject empty files, wrong `kind`, unsupported `v`, non-object headers, and non-positive capacities.
 - `pyproject.toml` adds `helperbot.infrastructure.training` to both `--cov` invocations and `[tool.coverage.run] source` so the buffer is gated by the project-wide 80% coverage rule.
 - Verified locally: 21/21 unit tests pass on the targeted file; the full non-slow suite stays at 376 passed; project coverage 97.49%; replay_buffer.py at 98% line coverage; ruff/format/mypy/lint-imports all green.
+
+## Review note (2026-05-06)
+
+The first REVIEW pass tripped `PLC0415` on `checkpoint_store.py:32` (`from collections.abc import Mapping as _Mapping` inside `__post_init__`). The offending import had been added by an in-progress 5-004 edit in the same working tree, **not** by 5-003 itself; both `replay_buffer.py` and `episode.py` were always clean. The 5-004 import has since been moved to the module's top-level import block, ruff/format/mypy/lint-imports return exit 0 across the repo, and the full non-slow suite stays at 391 passed. Re-submitting for review.
