@@ -43,9 +43,13 @@ _outcomes = st.sampled_from(list(Outcome))
 _finite_floats = st.floats(allow_nan=False, allow_infinity=False, width=64)
 
 
+_RESERVED_PAYLOAD_KEYS = frozenset({"kind"})
+
+
 @st.composite
 def _actions(draw: st.DrawFn) -> Action:
-    return Action(kind=draw(_action_kinds), payload=draw(_json_objects()))
+    payload = {k: v for k, v in draw(_json_objects()).items() if k not in _RESERVED_PAYLOAD_KEYS}
+    return Action(kind=draw(_action_kinds), payload=payload)
 
 
 @st.composite
