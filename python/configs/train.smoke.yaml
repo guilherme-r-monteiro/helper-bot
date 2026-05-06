@@ -17,5 +17,3 @@ decks:
   - node/test/e2e/_fixtures/deck-b.json
 
 runs_dir: runs
-checkpoint_dir: runs/checkpoints
-metrics_path: runs/metrics.jsonl

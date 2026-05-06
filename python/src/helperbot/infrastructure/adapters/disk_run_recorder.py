@@ -16,6 +16,7 @@ if TYPE_CHECKING:
 
 
 _RUN_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
+_RUN_ARTIFACT_FILES: tuple[str, ...] = ("git-commit", "seed", "config.json", "summary.json")
 
 
 class DiskRunRecorder:
@@ -32,12 +33,15 @@ class DiskRunRecorder:
             raise TypeError("metadata must be a RunMetadata")
         resolved = self._resolve_run_id(run_id)
         run_dir = self.path_for(resolved)
-        if run_dir.exists():
-            raise FileExistsError(f"run directory already exists: {run_dir}")
-        run_dir.mkdir(parents=True)
+        for artifact in _RUN_ARTIFACT_FILES:
+            if (run_dir / artifact).exists():
+                raise FileExistsError(
+                    f"run directory already contains recorder artifact {artifact!r}: {run_dir}"
+                )
+        run_dir.mkdir(parents=True, exist_ok=True)
         _atomic_write_text(run_dir / "git-commit", metadata.git_commit + "\n")
         _atomic_write_text(run_dir / "seed", f"{metadata.seed}\n")
-        _atomic_write_text(run_dir / "config.yaml", _to_yaml(metadata.config))
+        _atomic_write_text(run_dir / "config.json", _to_json(metadata.config))
         return resolved
 
     def finalize(self, run_id: RunId, summary: RunSummary) -> None:
@@ -87,22 +91,11 @@ def _atomic_write_text(target: Path, content: str) -> None:
     os.replace(tmp_path, target)
 
 
-def _to_yaml(payload: Mapping[str, Any]) -> str:
-    lines: list[str] = []
-    for key in sorted(payload.keys()):
-        lines.append(f"{key}: {_yaml_scalar(payload[key])}")
-    return "\n".join(lines) + "\n"
+def _to_json(payload: Mapping[str, Any]) -> str:
+    return json.dumps(payload, sort_keys=True, indent=2, default=_json_fallback) + "\n"
 
 
-def _yaml_scalar(value: Any) -> str:
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, int | float):
-        return repr(value)
-    if value is None:
-        return "null"
-    text = str(value)
-    if any(ch in text for ch in ":#\n\"'") or text.strip() != text:
-        escaped = text.replace("\\", "\\\\").replace('"', '\\"')
-        return f'"{escaped}"'
-    return text
+def _json_fallback(value: Any) -> Any:
+    if isinstance(value, Path):
+        return str(value)
+    return repr(value)

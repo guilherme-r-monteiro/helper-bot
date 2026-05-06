@@ -44,7 +44,7 @@ def test_smoke_train_writes_checkpoint_and_summary(tmp_path: Path) -> None:
 
     assert exit_code == 0
     assert (runs_dir / "smoke-0" / "summary.json").exists()
-    assert (runs_dir / "smoke-0" / "config.yaml").exists()
+    assert (runs_dir / "smoke-0" / "config.json").exists()
     assert (runs_dir / "smoke-0" / "git-commit").exists()
     assert (runs_dir / "smoke-0" / "seed").exists()
     assert metrics_path.exists()

@@ -51,10 +51,26 @@ class TestStartRun:
         assert run_dir.is_dir()
         assert (run_dir / "git-commit").read_text(encoding="utf-8").strip() == "abc123def456"
         assert (run_dir / "seed").read_text(encoding="utf-8").strip() == "7"
-        config_text = (run_dir / "config.yaml").read_text(encoding="utf-8")
-        assert "batch_size: 64" in config_text
-        assert "lr: 0.001" in config_text
-        assert "name: phase-5-smoke" in config_text
+        config_payload = json.loads((run_dir / "config.json").read_text(encoding="utf-8"))
+        assert config_payload["batch_size"] == 64
+        assert config_payload["lr"] == 0.001
+        assert config_payload["name"] == "phase-5-smoke"
+
+    def test_config_json_is_lossless_for_nested_payload(self, tmp_path: Path) -> None:
+        recorder = DiskRunRecorder(tmp_path)
+        nested = {
+            "network": {"card_dim": 24, "hidden_dim": 64},
+            "decks": ["a", "b"],
+            "seed_label": "smoke",
+        }
+        recorder.start_run(
+            RunMetadata(config=nested, seed=0, git_commit="abc"),
+            run_id=RunId("nested"),
+        )
+        loaded = json.loads(
+            (recorder.path_for(RunId("nested")) / "config.json").read_text(encoding="utf-8")
+        )
+        assert loaded == nested
 
     def test_start_run_with_explicit_id_uses_it(self, tmp_path: Path) -> None:
         recorder = DiskRunRecorder(tmp_path)
@@ -68,12 +84,23 @@ class TestStartRun:
         ids = {recorder.start_run(_metadata()) for _ in range(5)}
         assert len(ids) == 5
 
-    def test_start_run_rejects_existing_run_dir(self, tmp_path: Path) -> None:
+    def test_start_run_rejects_existing_recorder_artifacts(self, tmp_path: Path) -> None:
         recorder = DiskRunRecorder(tmp_path)
         chosen = RunId("clash")
         recorder.start_run(_metadata(), run_id=chosen)
-        with pytest.raises(FileExistsError):
+        with pytest.raises(FileExistsError, match="recorder artifact"):
             recorder.start_run(_metadata(), run_id=chosen)
+
+    def test_start_run_tolerates_pre_existing_run_dir_with_subdirs(self, tmp_path: Path) -> None:
+        recorder = DiskRunRecorder(tmp_path)
+        chosen = RunId("with-subdirs")
+        run_dir = recorder.path_for(chosen)
+        (run_dir / "checkpoints").mkdir(parents=True)
+        (run_dir / "checkpoints" / "marker.txt").write_text("present", encoding="utf-8")
+        returned = recorder.start_run(_metadata(), run_id=chosen)
+        assert returned == chosen
+        assert (run_dir / "git-commit").exists()
+        assert (run_dir / "checkpoints" / "marker.txt").read_text(encoding="utf-8") == "present"
 
     def test_start_run_rejects_invalid_id(self, tmp_path: Path) -> None:
         recorder = DiskRunRecorder(tmp_path)

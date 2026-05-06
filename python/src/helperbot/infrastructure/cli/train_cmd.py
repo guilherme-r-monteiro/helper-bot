@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import secrets
 import sys
 from collections.abc import Mapping
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -88,11 +90,13 @@ def _execute(args: argparse.Namespace) -> Any:
     data_collector = _resolve_data_collector(args.data_collector, seed=args.seed)
 
     runs_dir = Path(args.runs_dir or config_payload.get("runs_dir") or "runs")
+    run_id = RunId(args.run_id) if args.run_id else _generate_run_id()
+    run_dir = runs_dir / run_id
     checkpoint_dir = Path(
-        args.checkpoint_dir or config_payload.get("checkpoint_dir") or runs_dir / "checkpoints"
+        args.checkpoint_dir or config_payload.get("checkpoint_dir") or run_dir / "checkpoints"
     )
     metrics_path = Path(
-        args.metrics_path or config_payload.get("metrics_path") or runs_dir / "metrics.jsonl"
+        args.metrics_path or config_payload.get("metrics_path") or run_dir / "metrics.jsonl"
     )
 
     engine = HeadlessEngineAdapter(
@@ -115,9 +119,19 @@ def _execute(args: argparse.Namespace) -> Any:
         config=train_config,
         seed=args.seed,
         deck_pool=deck_pool,
-        run_id=RunId(args.run_id) if args.run_id else None,
-        config_overrides={"config_source": str(config_path)},
+        run_id=run_id,
+        config_overrides={
+            "config_source": str(config_path),
+            "encoding_cards": list(schema.card_vocabulary),
+            "decks": [list(deck) for deck in deck_pool],
+        },
     )
+
+
+def _generate_run_id() -> RunId:
+    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    suffix = secrets.token_hex(4)
+    return RunId(f"{timestamp}-{suffix}")
 
 
 def _load_config(path: Path) -> Mapping[str, Any]:

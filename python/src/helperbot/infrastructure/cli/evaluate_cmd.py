@@ -179,7 +179,9 @@ def _load_deck_pool(path: Path) -> list[list[str]]:
         raise FileNotFoundError(f"deck-pool file not found: {path}")
     raw = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(raw, list) or not raw:
-        raise ValueError(f"deck-pool file must be a non-empty JSON array of decks: {path}")
+        raise ValueError(f"deck-pool file must be a non-empty JSON array: {path}")
+    if all(isinstance(item, str) for item in raw):
+        return [[str(card_id) for card_id in raw]]
     pool: list[list[str]] = []
     for index, deck in enumerate(raw):
         if not isinstance(deck, list) or not deck:
