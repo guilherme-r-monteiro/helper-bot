@@ -30,6 +30,7 @@ PUCT-based Monte Carlo Tree Search: tree of game states, expand using policy pri
 ### Depends on
 
 - 5-001
+- 6-000: snapshot/restore spike must conclude (Path A or Path B). This task assumes Path A by default. Under Path B, the `expand_fn` callable receives an action sequence rather than a snapshot blob — interface unchanged from this task's perspective; the difference is captured in the adapter implementation in 6-002.
 
 ## Acceptance Criteria
 
@@ -46,3 +47,5 @@ cd python && uv run pytest tests/unit/infrastructure/policies/mcts/ -v
 Expected: tests pass.
 
 ## Notes
+
+Per ADR-009, the MCTS module is venue-neutral and policy-neutral: it consumes `prior_fn`, `value_fn`, and `expand_fn` as callables. The choice of self-play (perfect-info) vs play-time (determinized) MCTS is made by the caller injecting different `expand_fn` implementations — perfect-info expand calls `engine.snapshot/restore` directly; determinized expand samples a hidden-state realization first and then snapshots/restores. No PyTorch import in this module.

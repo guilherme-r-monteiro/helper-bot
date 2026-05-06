@@ -1,6 +1,7 @@
 # Architecture: HelperBot
 
 > **Generated:** 2026-05-05
+> **Last revised:** 2026-05-06 (ADR-009 — search-time game model + strength configuration)
 > **Method:** Sequential Thinking MCP (10 thoughts; design grounded in direct inspection of `keyteki/server/game/game.js`, `keyteki/test/helpers/gameflowwrapper.js`, `keyteki/server/lobby.js`).
 > **PRD Version:** 1.0 (`docs/prd/full-prd.md`)
 > **Revise when:** PRD requirements change, layer boundaries are crossed, a new integration mode is added, or any ADR in `docs/decisions/` is superseded.
@@ -28,7 +29,7 @@ HelperBot is a self-play-trained KeyForge bot that plays the game through the ke
 | REQ-001: Headless engine binding | `HeadlessEngineAdapter` (Py) + `engine-bridge.js` (Node) | Infrastructure | Spawns Node subprocess, drives keyteki Game directly via `gameflowwrapper`-style construction |
 | REQ-002: Local lobby integration | `LocalLobbyEngineAdapter` (Py) + `local-lobby-bridge.js` (Node) | Infrastructure | Same JSONL protocol, socket.io client to local keyteki |
 | REQ-003: Live thecrucible.online | `LiveEngineAdapter` (Py) + `live-bridge.js` (Node) | Infrastructure | Same as local-lobby with public URL + credentials |
-| REQ-004: AlphaZero self-play RL | `MctsPolicy` + `NeuralPolicy` + `TrainPolicy` use case | Infrastructure (policies), Application (use case) | MCTS lookahead with learned policy/value priors |
+| REQ-004: AlphaZero self-play RL | `MctsPolicy` + `NeuralPolicy` + `TrainPolicy` use case | Infrastructure (policies), Application (use case) | PUCT MCTS lookahead with learned policy/value priors; perfect-info during training, determinized at play time (ADR-009) |
 | REQ-005: Heuristic baseline | `HeuristicPolicy` | Infrastructure | Hand-coded rule-based policy |
 | REQ-006: Bring-your-own deck | `DeckId` value object + CLI argument | Domain (type) + Infrastructure (CLI) | Deck flows through the system unmodified |
 | REQ-007: Full card-pool support | `EncodingSchema` + `state-encoder.json` artifact | Domain | Vocabulary + feature layout; OOV = hard error |
@@ -45,6 +46,7 @@ HelperBot is a self-play-trained KeyForge bot that plays the game through the ke
 | REQ-018: Coverage floor | `pytest --cov-fail-under=80` in CI | (cross-cutting) | Build fails below threshold |
 | REQ-019: Cross-language inference | `ExportInferenceBundle` use case + `onnx-policy.js` + `state-encoder.json` | Application (Py) + Infrastructure (Node) | PyTorch → ONNX → onnxruntime-node, schema crosses as JSON |
 | REQ-020: Concede behavior | `Policy.select_action` decision branch keyed on value-threshold + persistence | Domain (rule) + Infrastructure (policy impl) | Threshold + ply count both configurable |
+| REQ-021: Strength configuration | `StrengthConfig` value object + CLI/config surface + per-strength `Policy` factory | Domain (config), Application (factory), Infrastructure (CLI) | Single `strength` knob maps to MCTS sims, temperature, ε-noise, and choice of policy class (ADR-009) |
 
 Every PRD requirement is mapped. No requirement is unaccounted for.
 
@@ -124,7 +126,30 @@ Primary use case: **one self-play training episode** (REQ-004 + REQ-009 inner lo
 9. `IGameEngine.close(handle)` releases the subprocess game slot; subprocess is reused for the next episode (recycled every M games).
 10. The trainer process samples minibatches from the replay buffer, computes loss = `cross_entropy(net.policy, mcts_visits) + mse(net.value, reward) + l2_reg`, gradient step with AdamW. Every K steps invokes `ICheckpointStore.save(...)` and emits metrics via `IMetricsSink`. Every L steps invokes `EvaluateBot` against the previous best and against the heuristic baseline; promotes the new checkpoint as the self-play network if it wins by margin.
 
-**Live-play data flow** (REQ-002, REQ-003) is identical at the application layer; only the adapter and the `Policy` change. In live deployment the Node side runs `live-bridge.js` with an embedded `OnnxPolicy` and no Python subprocess — same engine-adapter logic, different policy injection.
+**Play-time data flow** (REQ-002, REQ-003) is identical at the application layer; only the adapter and the `Policy` change. In local-lobby and live deployment the Node side runs `local-lobby-bridge.js` or `live-bridge.js` respectively, with no Python subprocess. The Node-side policy is selected by the configured strength tier (REQ-021): low tiers run a heuristic or pure-network policy; the `strong` / `expert` / `max` tiers run a Node-side PUCT MCTS (mirroring the Python implementation) over a **mirror** of the game state — a local keyteki instance kept in lockstep with the canonical game by replaying every observed action. Hidden information (opponent's hand, deck order, undrawn cards) is handled by **determinization**: the mirror samples plausible hidden states consistent with the observation history, runs MCTS over each sample, and ensembles the visit counts. The bot never reads opponent-hidden fields from any observation it was given — the cheating boundary is enforced architecturally by giving play-time `MctsPolicy` a different state-access port than self-play `MctsPolicy` (see Search-Time Game Model below). On thecrucible.online (REQ-003) the only operational difference vs. local-lobby is the per-move time budget imposed by the ladder clock, which caps the maximum simulation count for a given strength tier.
+
+---
+
+## Search-Time Game Model
+
+Per ADR-009, MCTS operates in two distinct modes that differ in what the search may observe:
+
+- **Self-play search (training only).** We control both seats; there is no human opponent. The search consumes a `IPerfectInfoEngineAccess` port that exposes the full game state including both players' hidden information. State branching is provided by a `snapshot(handle) -> blob` / `restore(blob) -> handle` RPC on the engine bridge. This is the data-improvement step that AlphaZero relies on; the resulting `(observation, mcts_visits, action, reward)` tuples become training targets for `NeuralPolicy`.
+- **Play-time search (any human-vs-bot game — local-lobby and live).** The search consumes a `IDeterminizedEngineAccess` port whose only window into hidden state is a sampled determinization. The mirror engine is initialized from observed game state, advances on every observed action, and reconciles to observed outcomes when stochastic card effects resolve. MCTS runs N simulations over each of K determinizations; visit counts are averaged. **The play-time MctsPolicy cannot construct an `IPerfectInfoEngineAccess`** — that capability is not exported across the play-time package boundary, so cheating is a compile-time / import-time impossibility, not a runtime convention.
+
+The strength configuration (REQ-021) is the user-facing surface of this model. A single `strength` parameter selects:
+
+| Tier | Policy | MCTS sims | Temperature | ε-noise |
+|---|---|---|---|---|
+| `random` | `RandomPolicy` | n/a | n/a | n/a |
+| `beginner` | `HeuristicPolicy` | n/a | n/a | configurable |
+| `casual` | `NeuralPolicy` | n/a | high | optional |
+| `intermediate` | `NeuralPolicy` | n/a | low | none |
+| `strong` | `MctsPolicy` (play-time) | low (e.g. 50) | low | none |
+| `expert` | `MctsPolicy` (play-time) | medium (e.g. 200) | low | none |
+| `max` | `MctsPolicy` (play-time) | bounded by per-move time budget | low | none |
+
+Strength tiers are uniform across local-lobby and live in algorithm; only the per-move time budget caps the achievable sim count for `max` on the live ladder.
 
 ---
 
@@ -154,6 +179,8 @@ These are the ADRs that shape the architecture. Each has its own file in `docs/d
 | 005 | Reward signal | Pure terminal (+1/-1), no shaping | Slower credit assignment; in exchange: avoids policy collapse to greedy aember farming |
 | 006 | Node subprocess lifecycle | One persistent process, recycled every N games | Possible memory drift between recycles |
 | 007 | Repo structure | Monorepo (`python/` + `node/` + existing `keyteki/`) | Contributors need both toolchains; in exchange: atomic cross-language commits |
+| 008 | REQ-008 reproducibility tolerance | ≤ 2pp win-rate delta over 200 games | Bit-equality is mechanically infeasible; CIs are wider than the tolerance band, so a passing run is real signal |
+| 009 | Search-time game model | Perfect-info MCTS in self-play, determinized MCTS at play time, single `strength` runtime knob | Adds snapshot/restore RPC and mirror-engine sync as bounded engineering work; rejects MuZero (research risk) and policy-only (insufficient strength ceiling) |
 
 ---
 

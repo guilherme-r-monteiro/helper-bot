@@ -95,9 +95,9 @@ The system shall be capable of connecting outbound to the public thecrucible.onl
 
 ### REQ-004: AlphaZero-Inspired Self-Play Learning
 
-The bot's primary decision-making policy shall be trained via self-play reinforcement learning using a learned policy/value neural network paired with a Monte Carlo Tree Search lookahead, in the AlphaZero lineage.
+The bot's primary decision-making policy shall be trained via self-play reinforcement learning using a learned policy/value neural network paired with a Monte Carlo Tree Search lookahead, in the AlphaZero lineage. Self-play search may use perfect information (we own both seats); play-time search must operate over determinizations of hidden information only — see ADR-009 for the search-time game model.
 
-**Acceptance:** A trained checkpoint exists whose policy is invoked by an MCTS rollout at decision time; ablation runs (network only / MCTS only / both) are runnable from the CLI and produce comparable win-rate logs.
+**Acceptance:** A trained checkpoint exists whose policy is invoked by an MCTS rollout at decision time; ablation runs (network only / MCTS only / both) are runnable from the CLI and produce comparable win-rate logs; a non-cheating audit test asserts the play-time `MctsPolicy` reads no opponent-hidden fields from its observations (per ADR-009).
 
 ---
 
@@ -226,6 +226,14 @@ Models trained in Python (PyTorch) shall be exportable to a format that can be l
 When the bot's value estimate of the current position falls below a configurable concede threshold and remains below it for a configurable number of plies, the bot shall concede the game cleanly through the engine's surrender action.
 
 **Acceptance:** A unit test constructs a game state with a value estimate below the threshold for the required ply count and asserts that the bot's chosen action is the concede action.
+
+---
+
+### REQ-021: Strength Configuration
+
+The bot shall expose a single user-facing `strength` parameter that selects a play tier covering opponents from "first ever game" to "experienced regular." The mapping from `strength` to internal knobs (policy class, MCTS simulation count, action-selection temperature, ε-noise) shall be a documented configuration, uniform across local-lobby and live integration modes; only the per-move time budget may differ between modes. The supported tiers are at minimum: `random`, `beginner`, `casual`, `intermediate`, `strong`, `expert`, `max`. See ADR-009.
+
+**Acceptance:** A CLI flag `--strength <tier>` is accepted in evaluate, local-lobby, and live commands; an integration test plays a fixed-deck round-robin among the seven tiers and asserts each adjacent pair of tiers shows a separation of ≥ 60% win rate over 200 games (higher tier wins). A unit test asserts the strength-to-knobs mapping is the same value object used by every command.
 
 ---
 

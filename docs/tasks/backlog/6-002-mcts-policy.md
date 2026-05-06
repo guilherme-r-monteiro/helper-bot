@@ -27,7 +27,7 @@ updated: 2026-05-05
 
 ### Depends on
 
-- 6-001, 5-002, 1-005
+- 6-000, 6-001, 5-002, 1-005
 
 ## Acceptance Criteria
 
@@ -45,4 +45,6 @@ Expected: passes.
 
 ## Notes
 
-REQ-001 engine adapter must support cheap state clone for MCTS to work efficiently. If that's a problem, file a refinement task in 1-NNN — do not work around it in `MctsPolicy`.
+Per ADR-009, this task implements the **self-play (perfect-info) variant** of `MctsPolicy`. The play-time (determinized) variant is `6-009-determinization-sampler.md` plus a separate `MctsPolicy` constructor that accepts an `IDeterminizedEngineAccess` port instead of an `IPerfectInfoEngineAccess` port. The two variants must not be importable from each other's package.
+
+Engine state branching is provided by the `snapshot` / `restore` RPC delivered in 6-000. Under Path B fallback (no snapshot), `expand_fn` receives an action sequence and the adapter replays from root inside a worker subprocess; the cost of this fallback is documented in 6-000's Notes.

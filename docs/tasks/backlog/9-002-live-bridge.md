@@ -10,14 +10,14 @@ updated: 2026-05-05
 
 ## Objective
 
-Node bridge for the live integration. Identical to `local-lobby-bridge.js` modulo URL + credentials handling; respects the rate/hour constraints recorded in ADR-009 (from 9-001).
+Node bridge for the live integration. Identical to `local-lobby-bridge.js` modulo URL + credentials handling; respects the rate/hour constraints recorded in ADR-010 (from 9-001).
 
 ## Context
 
 ### Read (required before starting)
 
 - `node/src/bridge/local-lobby-bridge.js` (from 8-001)
-- `docs/decisions/009-live-deployment-policy.md` (from 9-001)
+- `docs/decisions/010-live-deployment-policy.md` (from 9-001)
 
 ### Write (every file that will change)
 

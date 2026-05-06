@@ -10,3 +10,4 @@
 | [006](006-node-subprocess-lifecycle.md) | Single persistent Node subprocess per worker, recycled every N games | Accepted | 2026-05-05 |
 | [007](007-monorepo-structure.md) | Single repository monorepo (Python + Node + keyteki source) | Accepted | 2026-05-05 |
 | [008](008-reproducibility-tolerance.md) | REQ-008 reproducibility tolerance band (≤ 2pp win-rate delta over 200 games) | Accepted | 2026-05-06 |
+| [009](009-search-time-game-model.md) | Search-time game model — perfect-info self-play, determinized play-time, strength as a runtime knob | Accepted | 2026-05-06 |

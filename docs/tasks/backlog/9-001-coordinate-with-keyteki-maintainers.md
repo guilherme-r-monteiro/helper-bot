@@ -24,7 +24,7 @@ Reach out to the keyteki maintainers via the official Discord (`#development` ch
 ### Write (every file that will change)
 
 - `docs/runbooks/live-deployment-approval.md` — record of the conversation, agreements, and any ongoing constraints
-- `docs/decisions/009-live-deployment-policy.md` — ADR formalizing the agreed-upon constraints (rate limits, bot-account naming, allowed hours, escalation contact)
+- `docs/decisions/010-live-deployment-policy.md` — ADR formalizing the agreed-upon constraints (rate limits, bot-account naming, allowed hours, escalation contact). (Number was bumped from 009 to 010 because ADR-009 was assigned to the search-time game model on 2026-05-06.)
 
 ### Depends on
 
