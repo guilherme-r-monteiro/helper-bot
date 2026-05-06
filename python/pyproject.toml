@@ -9,6 +9,7 @@ authors = [
 ]
 dependencies = [
     "numpy>=2.0.0",
+    "torch>=2.5.0",
 ]
 
 [project.scripts]
@@ -144,4 +145,6 @@ ignore_imports = [
     "helperbot.infrastructure.policies.neural_policy -> torch.*",
     "helperbot.infrastructure.policies.mcts_policy -> torch",
     "helperbot.infrastructure.policies.mcts_policy -> torch.*",
+    "helperbot.infrastructure.policies._network -> torch",
+    "helperbot.infrastructure.policies._network -> torch.*",
 ]
