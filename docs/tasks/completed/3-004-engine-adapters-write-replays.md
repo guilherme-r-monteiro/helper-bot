@@ -1,7 +1,7 @@
 ---
 id: 3-004
 title: Engine adapters write replays at game close
-status: backlog
+status: completed
 phase: 3
 prd-ref: REQ-011
 created: 2026-05-05
