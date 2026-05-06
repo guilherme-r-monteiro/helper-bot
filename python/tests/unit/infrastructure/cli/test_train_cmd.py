@@ -48,6 +48,61 @@ class TestParseMinimalYaml:
         with pytest.raises(ValueError, match="missing ':'"):
             _parse_minimal_yaml("garbage_line\n")
 
+    def test_block_list_under_top_level_key(self) -> None:
+        text = "decks:\n  - common-deck\n  - other-deck\n"
+        payload = _parse_minimal_yaml(text)
+        assert payload == {"decks": ["common-deck", "other-deck"]}
+
+    def test_block_list_followed_by_other_top_level_key(self) -> None:
+        text = (
+            "decks:\n"
+            "  - alpha\n"
+            "  - beta\n"
+            "encoding_cards:\n"
+            "  - card-000\n"
+            "  - card-001\n"
+            "  - card-002\n"
+            "runs_dir: runs\n"
+        )
+        payload = _parse_minimal_yaml(text)
+        assert payload == {
+            "decks": ["alpha", "beta"],
+            "encoding_cards": ["card-000", "card-001", "card-002"],
+            "runs_dir": "runs",
+        }
+
+    def test_block_list_after_nested_dict(self) -> None:
+        text = "network:\n  card_dim: 24\n  hidden_dim: 64\ndecks:\n  - solo\n"
+        payload = _parse_minimal_yaml(text)
+        assert payload == {
+            "network": {"card_dim": 24, "hidden_dim": 64},
+            "decks": ["solo"],
+        }
+
+    def test_smoke_config_round_trip(self) -> None:
+        text = (
+            "n_self_play_games: 30\n"
+            "train_steps: 80\n"
+            "\n"
+            "network:\n"
+            "  card_dim: 24\n"
+            "  hidden_dim: 64\n"
+            "\n"
+            "decks:\n"
+            "  - common-deck\n"
+            "\n"
+            "encoding_cards:\n"
+            "  - card-000\n"
+            "  - card-001\n"
+            "\n"
+            "runs_dir: runs\n"
+        )
+        payload = _parse_minimal_yaml(text)
+        assert payload["decks"] == ["common-deck"]
+        assert payload["encoding_cards"] == ["card-000", "card-001"]
+        assert payload["network"] == {"card_dim": 24, "hidden_dim": 64}
+        assert payload["runs_dir"] == "runs"
+
 
 class TestBuildTrainConfig:
     def test_defaults_applied_when_keys_missing(self) -> None:

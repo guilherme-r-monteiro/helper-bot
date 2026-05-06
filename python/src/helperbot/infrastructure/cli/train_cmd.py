@@ -124,29 +124,83 @@ def _load_config(path: Path) -> Mapping[str, Any]:
 
 def _parse_minimal_yaml(raw: str) -> Mapping[str, Any]:
     payload: dict[str, Any] = {}
-    stack: list[tuple[int, dict[str, Any]]] = [(0, payload)]
+    stack: list[tuple[int, Any]] = [(0, payload)]
+    pending_key: tuple[int, dict[str, Any], str] | None = None
+
     for line_no, raw_line in enumerate(raw.splitlines(), start=1):
         line = raw_line.split("#", 1)[0]
         if not line.strip():
             continue
         indent = len(line) - len(line.lstrip())
-        if ":" not in line:
-            raise ValueError(f"config line {line_no} missing ':' — got {raw_line!r}")
-        key_part, value_part = line.split(":", 1)
-        key = key_part.strip()
-        value = value_part.strip()
-        while stack and indent < stack[-1][0]:
+        content = line.strip()
+
+        pending_key = _resolve_pending_key(pending_key, indent, content, stack)
+
+        while len(stack) > 1 and indent < stack[-1][0]:
             stack.pop()
-        if not stack:
-            raise ValueError(f"config indent error at line {line_no}")
-        parent = stack[-1][1]
-        if not value:
-            new_section: dict[str, Any] = {}
-            parent[key] = new_section
-            stack.append((indent + 2, new_section))
-        else:
-            parent[key] = _parse_scalar(value)
+        current = stack[-1][1]
+
+        if content.startswith("- "):
+            _append_list_item(current, content, line_no, raw_line)
+            continue
+
+        pending_key = _consume_mapping_line(
+            content,
+            current,
+            indent,
+            line_no,
+            raw_line,
+        )
+
+    if pending_key is not None:
+        _, pk_parent, pk_key = pending_key
+        pk_parent[pk_key] = None
+
     return payload
+
+
+def _resolve_pending_key(
+    pending_key: tuple[int, dict[str, Any], str] | None,
+    indent: int,
+    content: str,
+    stack: list[tuple[int, Any]],
+) -> tuple[int, dict[str, Any], str] | None:
+    if pending_key is None:
+        return None
+    pk_indent, pk_parent, pk_key = pending_key
+    if indent > pk_indent:
+        container: Any = [] if content.startswith("- ") else {}
+        pk_parent[pk_key] = container
+        stack.append((indent, container))
+        return None
+    pk_parent[pk_key] = None
+    return None
+
+
+def _append_list_item(current: Any, content: str, line_no: int, raw_line: str) -> None:
+    if not isinstance(current, list):
+        raise ValueError(f"config line {line_no}: list item with no list parent — got {raw_line!r}")
+    current.append(_parse_scalar(content[2:].strip()))
+
+
+def _consume_mapping_line(
+    content: str,
+    current: Any,
+    indent: int,
+    line_no: int,
+    raw_line: str,
+) -> tuple[int, dict[str, Any], str] | None:
+    if ":" not in content:
+        raise ValueError(f"config line {line_no} missing ':' — got {raw_line!r}")
+    key_part, value_part = content.split(":", 1)
+    key = key_part.strip()
+    value = value_part.strip()
+    if not isinstance(current, dict):
+        raise ValueError(f"config line {line_no}: mapping key inside a list — got {raw_line!r}")
+    if value:
+        current[key] = _parse_scalar(value)
+        return None
+    return (indent, current, key)
 
 
 def _parse_scalar(value: str) -> Any:
