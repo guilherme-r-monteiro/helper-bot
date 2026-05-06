@@ -1,7 +1,7 @@
 ---
 id: 2-006
 title: HeuristicPolicy — hand-coded baseline (reaps, attacks, plays creatures)
-status: review
+status: completed
 phase: 2
 prd-ref: REQ-005
 created: 2026-05-05
@@ -64,6 +64,10 @@ Expected: all bridge tests pass after the `house` / `cardType` enrichment of `cl
 ## Notes
 
 The smoke-matchup integration test was originally scoped for this task with an 80% win-rate floor. During implementation it became clear the heuristic loses 20/20 against random because the engine's compact state summary does not yet expose which cards are *playable right now* (active-house gating, in-play creature lists, opponent amber). Without that, "play more cards per turn" devolves into spam-clicking, which random does more of. The fix is real engine observation enrichment (tracked as `4-006`), and the matchup gate then lives at `4-004` where the 200-game eval harness runs the formal REQ-005 acceptance. See `docs/status.md` "Investigation Summary" for the trace details and the rules already shipped here.
+
+### Reference: crucibot prior art (2026-05-05)
+
+`crucibot/` (Java symbolic-AI prototype, cloned read-only into this repo) ships a decision-level linear scorer in `PlannedMove.rateMove()` that operates over exactly the signals our current click-level scorer is missing — `inPlay` creatures, opponent ready amber, distance-to-key, friends/enemies destroyed. This independently confirms that the 2-006 gap is observation richness, not rule design. Concrete porting plan (weights, field mapping, scope guardrails) lives in `docs/tasks/backlog/4-006-enrich-observation-for-heuristic.md` → Notes → "Reference scorer". Do not vendor crucibot code; treat it as observation-only prior art.
 
 ## Resolved Review Failure (2026-05-05)
 
