@@ -46,6 +46,7 @@ class TrainConfig:
     learning_rate: float = 1e-3
     value_loss_weight: float = 0.5
     network: NetworkConfig = field(default_factory=NetworkConfig)
+    device: str = "auto"
     metric_channel_step: str = "trainer.step"
     metric_channel_episode: str = "worker.episode_completed"
 
@@ -59,6 +60,8 @@ class TrainConfig:
                 raise ValueError(f"{name} must be a positive int, got {value!r}")
         if self.learning_rate <= 0:
             raise ValueError("learning_rate must be > 0")
+        if self.device not in {"auto", "cpu", "cuda"}:
+            raise ValueError(f"device must be one of 'auto'/'cpu'/'cuda', got {self.device!r}")
 
 
 @dataclass
@@ -110,7 +113,8 @@ class TrainPolicy:
         )
         actual_run_id = self.run_recorder.start_run(metadata, run_id=run_id)
 
-        net = PolicyValueNet(self.schema, config.network)
+        device = _resolve_device(config.device)
+        net = PolicyValueNet(self.schema, config.network).to(device)
         net.train()
         optimizer = torch.optim.AdamW(net.parameters(), lr=config.learning_rate)
 
@@ -152,6 +156,7 @@ class TrainPolicy:
                 optimizer=optimizer,
                 batch=batch,
                 value_loss_weight=config.value_loss_weight,
+                device=device,
             )
             final_loss = float(loss)
             self.metrics_sink.emit(
@@ -166,7 +171,7 @@ class TrainPolicy:
         checkpoint = Checkpoint(
             step=config.train_steps,
             model_state_dict={
-                key: tensor.detach().clone() for key, tensor in net.state_dict().items()
+                key: tensor.detach().cpu().clone() for key, tensor in net.state_dict().items()
             },
             optimizer_state_dict=optimizer.state_dict(),
             config_hash=_config_hash(config_payload),
@@ -293,22 +298,47 @@ def _train_one_step(
     optimizer: torch.optim.Optimizer,
     batch: Sequence[_TrainingSample],
     value_loss_weight: float,
+    device: torch.device,
 ) -> float:
     optimizer.zero_grad()
-    losses: list[torch.Tensor] = []
-    for sample in batch:
-        zones = sample.zone_indices.unsqueeze(0)
-        scalars = sample.scalars.unsqueeze(0)
-        actions = sample.action_features.unsqueeze(0)
-        logits, value = net(zones, scalars, actions)
-        log_probs = torch.log_softmax(logits[0], dim=-1)
-        policy_loss = -log_probs[sample.chosen_action_index]
-        value_loss = (value[0] - sample.reward) ** 2
-        losses.append(policy_loss + value_loss_weight * value_loss)
-    loss = torch.stack(losses).mean()
-    loss.backward()  # type: ignore[no-untyped-call]
+    pad_index = net.pad_index
+    max_actions = max(sample.action_features.shape[0] for sample in batch)
+    batch_size = len(batch)
+    zones = torch.stack([sample.zone_indices for sample in batch]).to(device)
+    scalars = torch.stack([sample.scalars for sample in batch]).to(device)
+    action_features = torch.zeros(
+        (batch_size, max_actions, batch[0].action_features.shape[1]),
+        dtype=batch[0].action_features.dtype,
+    )
+    action_mask = torch.zeros((batch_size, max_actions), dtype=torch.bool)
+    chosen_indices = torch.zeros((batch_size,), dtype=torch.long)
+    rewards = torch.zeros((batch_size,), dtype=torch.float32)
+    for row, sample in enumerate(batch):
+        n = sample.action_features.shape[0]
+        action_features[row, :n] = sample.action_features
+        action_mask[row, :n] = True
+        chosen_indices[row] = sample.chosen_action_index
+        rewards[row] = sample.reward
+    action_features = action_features.to(device)
+    action_mask = action_mask.to(device)
+    chosen_indices = chosen_indices.to(device)
+    rewards = rewards.to(device)
+    _ = pad_index
+
+    logits, value = net(zones, scalars, action_features, action_mask=action_mask)
+    log_probs = torch.log_softmax(logits, dim=-1)
+    policy_loss = -log_probs.gather(1, chosen_indices.unsqueeze(1)).squeeze(1).mean()
+    value_loss = ((value - rewards) ** 2).mean()
+    loss = policy_loss + value_loss_weight * value_loss
+    loss.backward()
     optimizer.step()
     return float(loss.detach().item())
+
+
+def _resolve_device(spec: str) -> torch.device:
+    if spec == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    return torch.device(spec)
 
 
 def _config_to_payload(
@@ -320,6 +350,7 @@ def _config_to_payload(
         "batch_size": config.batch_size,
         "learning_rate": config.learning_rate,
         "value_loss_weight": config.value_loss_weight,
+        "device": config.device,
         "network": {
             "card_dim": config.network.card_dim,
             "hidden_dim": config.network.hidden_dim,

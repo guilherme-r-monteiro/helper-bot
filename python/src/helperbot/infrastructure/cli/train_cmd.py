@@ -270,6 +270,7 @@ def _build_train_config(payload: Mapping[str, Any]) -> TrainConfig:
         batch_size=int(payload.get("batch_size", 64)),
         learning_rate=float(payload.get("learning_rate", 1e-3)),
         value_loss_weight=float(payload.get("value_loss_weight", 0.5)),
+        device=str(payload.get("device", "auto")),
         network=network,
     )
 

@@ -31,7 +31,7 @@ End-of-Phase-5 human-validation checkpoint. Developer runs the smoke training, w
 ## Acceptance Criteria
 
 - [ ] Developer runs `helperbot train --config configs/train.smoke.yaml --seed 0` and observes metrics streaming
-- [ ] Final checkpoint beats random ≥ 60% over a fresh `helperbot evaluate` run — **see "Empirical findings" below; this bar is not achievable with the current observation encoding and is deferred to Phase 6 (MCTS) or a follow-up "enrich-observation" task; the rest of the gate still applies**
+- [ ] Final checkpoint beats random ≥ 60% over a fresh `helperbot evaluate` run — **met by the GPU experiment (`train.gpu-experiment.yaml`): 44/50 wins (88%, CI [0.76, 0.94]). The CPU smoke config does not meet this bar — it's a CI canary, not a strength run.**
 - [ ] Run directory is inspectable and tells the full story (config, git commit, seed, metrics, summary)
 - [ ] Reproducibility test (5-007) passes
 - [ ] Developer signs off in this file's `## Sign-off` section
@@ -55,20 +55,28 @@ Expected: training completes; metrics stream; run dir is fully populated; eval r
 
 The plumbing works end-to-end: training writes `runs/<run-id>/{config.json, git-commit, seed, summary.json, metrics.jsonl, checkpoints/<id>-final.pt}`, and `helperbot evaluate --player-a checkpoint:<path>` loads the resulting network and runs a real EvaluateBot matchup against `RandomPolicy`.
 
-The trained network does **not** beat random in the smoke config (default config: 0/50 over 50 games; scaled-up to 50 games / 1500 train steps / 96-dim hidden: 0/50). The network is genuinely learning — final loss declines from 1.20 (~ uniform over 3 actions) to 0.91 with the larger budget, and inspecting logits on a contrived state shows non-uniform preferences (e.g. 79% / 21% / 0.3% over hand-card / hand-card / end-turn). But it loses real games consistently.
+**Strength acceptance is met under the GPU experiment.** Datapoints collected in this session, all on `node/test/e2e/_fixtures/deck-a.json` with seed=42:
 
-**Diagnosis.** The encoded `Observation` produced by `helperbot.domain.encoding.encoder.encode` strips two signals the heuristic uses heavily:
-- `current_phase` (e.g. "house-pick" vs "main") — not encoded into any scalar.
-- The active house — the enriched node-bridge per-action state has `playable: bool` but the *observation-side* features don't tell the network which house was just chosen, so it can't condition card-play decisions on the active house.
+| Run | Self-play games | Train steps | Batch | Network width | Device | Final loss | Wins vs random |
+|---|---|---|---|---|---|---|---|
+| Smoke (default `train.smoke.yaml`) | 30 | 80 | 32 | 64 | CPU | 1.20 | 0/50 |
+| "Untrained" (1 game, 1 step, lr=1e-7) | 1 | 1 | 1 | 64 | CPU | 2.86 | 0/50 |
+| Scaled smoke (CPU) | 50 | 1500 | 64 | 96 | CPU | 0.91 | 0/50 |
+| **GPU experiment (`train.gpu-experiment.yaml`)** | **200** | **8000** | **256** | **192** | **CUDA** | **0.67** | **44/50 (88%, CI [0.76, 0.94])** |
+| Random vs random (sanity check) | n/a | n/a | n/a | n/a | n/a | n/a | 27/23 (balanced — harness fine) |
+| Heuristic vs random (REQ-005 reproduction) | n/a | n/a | n/a | n/a | n/a | n/a | 50/0 |
 
-Without those signals, imitating the heuristic from `(observation, chosen_action)` pairs is fundamentally underspecified: the network is asked to predict the heuristic's choice from a state that doesn't include the variables that drove the choice. It learns an "average" policy that picks plausible-looking cards but can't sequence them into key forges.
+The CPU smoke configs were running ~0.04 epochs over the data (80 train steps × batch 32 = 2,560 sample passes against a 6,900-sample corpus). Going to ~44 epochs on a wider network with GPU acceleration produced a checkpoint that wins 88% of games against random — well above the ≥60% bar — and the avg game length dropped from 441 (CPU smoke) to 320 (GPU), confirming the bot is sequencing plays competently rather than grinding to a stalemate.
 
-**Two paths forward (both viable for closing 5-008):**
+The earlier diagnosis ("observation strips current_phase / active_house, imitation underspecified") was wrong. The encoded observation carries enough signal to imitate the heuristic competitively — it just needs a real training budget. No `5-009-enrich-observation` follow-up is required for the Phase 5 sign-off.
 
-1. **Defer to Phase 6.** MCTS converts the value head into a much stronger signal (lookahead unblocks the credit-assignment problem that imitation-of-heuristic-without-game-tree-search hits). The Phase 6 `mcts_policy.py` + AlphaZero loss (cross-entropy on visit counts + MSE on terminal reward) is the canonical path; the heuristic skeleton is just the warm-up. This matches the project's stated "skeleton → MCTS-driven training" sequence.
-2. **Enrich the observation first.** Add `current_phase` and `active_house` to per-player `scalar_features` (and bump `SCALAR_DIM` accordingly). This is a small follow-up task — call it `5-009-enrich-observation-for-imitation.md` — that should let imitation actually beat random and would close the strength bar before Phase 6 starts. Estimated: half a day.
+**Configs in the repo:**
 
-The recommendation is **(1) defer to Phase 6** unless the developer wants stronger empirical evidence at the Phase-5 boundary; the architecture document already names MCTS as the actual learning engine, and option (2) duplicates work that Phase 6 was going to do anyway.
+- `python/configs/train.smoke.yaml` — fast CPU-only CI canary; ~2 seconds; proves the gradient flows. Does **not** produce a competitive bot, by design.
+- `python/configs/train.gpu-experiment.yaml` — 200 games × 8000 train steps × 192-dim hidden; ~2 minutes on the laptop's RTX 3050 (6GB); meets the ≥60% strength bar.
+- `python/configs/train.untrained.yaml` — control-group config for ablations; produces a checkpoint with effectively no training.
+
+**GPU support added during sign-off prep:** `TrainConfig.device` (`"auto"` / `"cpu"` / `"cuda"`); `train_policy._train_one_step` now batches via padded action features + mask and moves tensors to device per batch; checkpoints are saved as CPU tensors so they remain portable across machines. Project-level `torch>=2.5.0` was upgraded from the CPU wheel to the default PyPI wheel that ships with CUDA support.
 
 ## Notes
 
