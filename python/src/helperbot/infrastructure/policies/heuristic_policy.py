@@ -27,11 +27,20 @@ class HeuristicPolicy:
             raise IllegalActionError("HeuristicPolicy received an empty legal_actions sequence")
 
         active_house = self._infer_active_house(observation, legal_actions)
+        engine_view = observation.engine_view
 
         best_index = 0
-        best_score = score_action(legal_actions[0], active_house=active_house)
+        best_score = score_action(
+            legal_actions[0],
+            active_house=active_house,
+            observation=engine_view,
+        )
         for index in range(1, len(legal_actions)):
-            score = score_action(legal_actions[index], active_house=active_house)
+            score = score_action(
+                legal_actions[index],
+                active_house=active_house,
+                observation=engine_view,
+            )
             if score > best_score:
                 best_index = index
                 best_score = score

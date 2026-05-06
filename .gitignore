@@ -31,7 +31,8 @@ coverage/
 
 runs/
 replays/
-evaluations/
+evaluations/*
+!evaluations/req-005-heuristic-vs-random/
 
 crucibot/
 *.onnx

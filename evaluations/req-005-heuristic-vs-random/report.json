@@ -1,0 +1,25 @@
+{
+  "a_first": {
+    "draws": 0,
+    "losses": 0,
+    "n_games": 100,
+    "win_rate": 1.0,
+    "wins": 100
+  },
+  "a_second": {
+    "draws": 0,
+    "losses": 0,
+    "n_games": 100,
+    "win_rate": 1.0,
+    "wins": 100
+  },
+  "avg_game_length": 192.625,
+  "ci_95_lower": 0.9811546736227335,
+  "ci_95_upper": 1.0,
+  "draws": 0,
+  "n_games": 200,
+  "total_steps": 38525,
+  "win_rate_a": 1.0,
+  "wins_a": 200,
+  "wins_b": 0
+}

@@ -36,9 +36,11 @@ Persist `EvaluationReport` as both human-readable Markdown (`evaluations/<eval-i
 ## Verification
 
 ```bash
-cd python && uv run pytest tests/unit/infrastructure/test_evaluation_report_format.py -v
+cd python && uv run pytest tests/unit/infrastructure/test_evaluation_report_format.py -v --no-cov
+cd python && uv run pytest -m "not slow"
+cd python && uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run lint-imports
 ```
 
-Expected: tests pass.
+Expected: all invocations return exit code 0.
 
 ## Notes

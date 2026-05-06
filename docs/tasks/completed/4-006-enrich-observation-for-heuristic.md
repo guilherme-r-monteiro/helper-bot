@@ -49,22 +49,14 @@ Extend the in-process bridge's compact state summary with the signals `Heuristic
 ## Verification
 
 ```bash
-cd python && uv run pytest tests/unit/infrastructure/policies/test_heuristic_policy.py -v --cov=helperbot.infrastructure.policies --cov-report=term-missing
-```
-
-Expected: all unit tests pass; coverage is 100%.
-
-```bash
-cd python && uv run pytest tests/integration/infrastructure/test_heuristic_vs_random.py -v
-```
-
-Expected: 1 test passes (no skipped); win rate printed > 80%.
-
-```bash
+cd python && uv run pytest -o "addopts=" tests/unit/infrastructure/policies/ --cov=helperbot.infrastructure.policies --cov-report=term-missing --cov-fail-under=100
+cd python && uv run pytest tests/integration/infrastructure/test_heuristic_vs_random.py -v --no-cov
+cd python && uv run pytest -m "not slow"
+cd python && uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run lint-imports
 cd node && npm test
 ```
 
-Expected: bridge tests still pass after the state-shape extension.
+Expected: all five invocations return exit code 0. The first command enforces 100% line coverage on `helperbot.infrastructure.policies`; the second runs the unskipped 20-game smoke matchup (heuristic must win > 80%); the third gates project-wide coverage; the fourth enforces lint/format/types/layer rules; the last keeps the Node bridge tests passing.
 
 ## Notes
 
@@ -118,3 +110,37 @@ Constraints when porting:
 - **Pure functions only.** Each weighted term lives in its own pure rule (`score_amber_gain`, `score_friends_destroyed`, …) so they can be unit-tested in isolation, matching the existing `_heuristic_rules.py` style. Do not replicate crucibot's 1,255-line `PlannedMove` god-class.
 - **Re-tune, don't trust the literals.** Crucibot's weights are hand-picked against an unspecified opponent; treat them as initialization, then validate via the 4-004 200-game evaluation. If 4-004 fails, re-tune (do not lower the REQ-005 threshold).
 - **Skip the depth-20 DFS.** Crucibot's `setBestPathToGoal` recurses up to depth 20; our policy stays 1-ply (highest-rated single decision) so it remains deterministic, fast, and trivially swappable for the learned policy in Phase 3+. Multi-ply search is out of scope unless a separate ADR introduces it.
+
+## Review Failure
+
+Date: 2026-05-05
+
+### Failing command
+
+```bash
+cd python && uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run lint-imports
+```
+
+**Exit code:** 1
+
+**Actual output:**
+
+```
+F401 [*] `pathlib.Path` imported but unused
+ --> tests/integration/infrastructure/test_req_005_acceptance.py:5:21
+
+TC005 [*] Found empty type-checking block
+  --> tests/integration/infrastructure/test_req_005_acceptance.py:19:5
+
+Found 2 errors.
+[*] 2 fixable with the `--fix` option.
+```
+
+**Root cause:** `python/tests/integration/infrastructure/test_req_005_acceptance.py` has two ruff violations — an unused `pathlib.Path` import (F401) and an empty `TYPE_CHECKING` block (TC005). Both are auto-fixable. Remove the unused import and delete the empty `if TYPE_CHECKING: pass` block.
+
+### Commands that passed
+
+1. `cd python && uv run pytest -o "addopts=" tests/unit/infrastructure/policies/ --cov=helperbot.infrastructure.policies --cov-report=term-missing --cov-fail-under=100` — PASS (74 passed, 100 overage)
+2. `cd python && uv run pytest tests/integration/infrastructure/test_heuristic_vs_random.py -v --no-cov` — PASS (1 passed, smoke matchup unskipped)
+3. `cd python && uv run pytest -m "not slow"` — PASS (320 passed, 97.76 overage)
+5. `cd node && npm test` — PASS (43/43 tests)
