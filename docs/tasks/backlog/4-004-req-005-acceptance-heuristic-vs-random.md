@@ -28,7 +28,7 @@ Run the formal REQ-005 acceptance evaluation: HeuristicPolicy vs RandomPolicy ov
 
 ### Depends on
 
-- 4-003, 2-006
+- 4-003, 2-006, 4-006
 
 ## Acceptance Criteria
 
