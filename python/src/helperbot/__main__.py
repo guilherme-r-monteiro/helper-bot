@@ -3,6 +3,7 @@ from __future__ import annotations
 import sys
 
 from helperbot import __version__
+from helperbot.infrastructure.cli.coverage_check import run as run_coverage_check
 
 
 def main() -> int:
@@ -10,6 +11,8 @@ def main() -> int:
     if args and args[0] == "--version":
         sys.stdout.write(f"helperbot {__version__}\n")
         return 0
+    if args and args[0] == "coverage-check":
+        return run_coverage_check(args[1:])
     sys.stdout.write(f"helperbot {__version__}\n")
     return 0
 
