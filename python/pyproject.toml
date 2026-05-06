@@ -92,6 +92,7 @@ addopts = [
     "--cov=helperbot.infrastructure.policies",
     "--cov=helperbot.infrastructure.cli",
     "--cov=helperbot.infrastructure.training",
+    "--cov=helperbot.infrastructure.adapters",
     "--cov-report=term-missing",
     "--cov-fail-under=80",
 ]
@@ -109,6 +110,7 @@ source = [
     "helperbot.infrastructure.policies",
     "helperbot.infrastructure.cli",
     "helperbot.infrastructure.training",
+    "helperbot.infrastructure.adapters",
 ]
 
 [tool.coverage.report]
