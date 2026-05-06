@@ -38,9 +38,11 @@ CLI subcommand `helperbot evaluate --player-a <id> --player-b <id> --games N [--
 ## Verification
 
 ```bash
-cd python && uv run pytest tests/integration/infrastructure/test_evaluate_cmd.py -v
+cd python && uv run pytest tests/integration/infrastructure/test_evaluate_cmd.py -v --no-cov
+cd python && uv run pytest -m "not slow"
+cd python && uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run lint-imports
 ```
 
-Expected: tests pass.
+Expected: all invocations return exit code 0. The slow-marked test in test_evaluate_cmd.py exercises the real Node engine and is run by the targeted invocation; the second command verifies the project-wide 80% coverage gate without it.
 
 ## Notes
