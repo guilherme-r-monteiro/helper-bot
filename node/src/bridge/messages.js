@@ -3,12 +3,16 @@
 const COMMANDS = Object.freeze({
     START_GAME: 'start_game',
     APPLY_ACTION: 'apply_action',
-    CLOSE_GAME: 'close_game'
+    CLOSE_GAME: 'close_game',
+    SNAPSHOT: 'snapshot',
+    RESTORE: 'restore'
 });
 
 const EVENTS = Object.freeze({
     GAME_STARTED: 'game_started',
     STATE: 'state',
+    SNAPSHOT_TAKEN: 'snapshot_taken',
+    GAME_RESTORED: 'game_restored',
     ERROR: 'error'
 });
 
@@ -35,6 +39,19 @@ function isApplyActionCommand(frame) {
 
 function isCloseGameCommand(frame) {
     return frame && frame.command === COMMANDS.CLOSE_GAME && typeof frame.game_id === 'string';
+}
+
+function isSnapshotCommand(frame) {
+    return frame && frame.command === COMMANDS.SNAPSHOT && typeof frame.game_id === 'string';
+}
+
+function isRestoreCommand(frame) {
+    return (
+        frame &&
+        frame.command === COMMANDS.RESTORE &&
+        frame.blob !== null &&
+        typeof frame.blob === 'object'
+    );
 }
 
 function isGameStartedEvent(frame) {
@@ -67,6 +84,8 @@ module.exports = {
     isStartGameCommand,
     isApplyActionCommand,
     isCloseGameCommand,
+    isSnapshotCommand,
+    isRestoreCommand,
     isGameStartedEvent,
     isStateEvent,
     isErrorEvent

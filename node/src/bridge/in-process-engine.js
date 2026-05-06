@@ -32,9 +32,12 @@
 
 const path = require('path');
 
+const { patchGlobalMathRandom } = require('./_seeded-random.js');
+
 const KEYTEKI_ROOT = path.resolve(__dirname, '..', '..', '..', 'keyteki');
 const Game = require(path.join(KEYTEKI_ROOT, 'server', 'game', 'game.js'));
 const Settings = require(path.join(KEYTEKI_ROOT, 'server', 'settings.js'));
+const { buildSnapshot, parseSnapshot } = require('./snapshot.js');
 
 const PLAYER_ONE = 'player1';
 const PLAYER_TWO = 'player2';
@@ -50,7 +53,7 @@ class InProcessEngine {
         this._games = new Map();
     }
 
-    startGame({ deckA, deckB, seed, gameId } = {}) {
+    startGame({ deckA, deckB, seed, gameId, deckACardIds, deckBCardIds } = {}) {
         if (!deckA || !deckB) {
             throw new Error('deckA and deckB are required');
         }
@@ -110,13 +113,33 @@ class InProcessEngine {
         game.activePlayer = player1;
         game.firstPlayer = player1;
 
-        this._games.set(id, { game, seed });
+        this._games.set(id, {
+            game,
+            seed,
+            deckA: Array.isArray(deckACardIds) ? deckACardIds.slice() : _expandDeckCards(deckA),
+            deckB: Array.isArray(deckBCardIds) ? deckBCardIds.slice() : _expandDeckCards(deckB),
+            actions: []
+        });
 
         return {
             gameId: id,
             initialState: this._summarizeState(game),
             legalActions: this._enumerateLegalActions(game)
         };
+    }
+
+    startGameFromInputs(deckACardIds, deckBCardIds, seed, gameId) {
+        const { archonDeckFromCardIds } = require('./_card-data.js');
+        const deckA = archonDeckFromCardIds(this._cardData, deckACardIds, `${gameId}-deck-a`);
+        const deckB = archonDeckFromCardIds(this._cardData, deckBCardIds, `${gameId}-deck-b`);
+        return this.startGame({
+            deckA,
+            deckB,
+            seed,
+            gameId,
+            deckACardIds,
+            deckBCardIds
+        });
     }
 
     applyAction(gameId, action) {
@@ -144,6 +167,8 @@ class InProcessEngine {
 
         game.continue();
 
+        entry.actions.push(JSON.parse(JSON.stringify(action)));
+
         if (game.winner) {
             return this._terminalResponse(game);
         }
@@ -153,6 +178,61 @@ class InProcessEngine {
             legalActions: this._enumerateLegalActions(game),
             terminal: null
         };
+    }
+
+    snapshot(gameId) {
+        const entry = this._requireGame(gameId);
+        return buildSnapshot({
+            seed: entry.seed,
+            gameId,
+            deckA: entry.deckA,
+            deckB: entry.deckB,
+            actions: entry.actions
+        });
+    }
+
+    restore(blob, newGameId) {
+        const parsed = parseSnapshot(blob);
+        const targetId =
+            typeof newGameId === 'string' && newGameId.length > 0
+                ? newGameId
+                : `${parsed.sourceGameId || 'restored'}-r${this._restoreCounter()}`;
+        if (this._games.has(targetId)) {
+            throw new Error(`gameId already in use: ${targetId}`);
+        }
+
+        patchGlobalMathRandom(parsed.seed);
+        const started = this.startGameFromInputs(parsed.deckA, parsed.deckB, parsed.seed, targetId);
+
+        let lastState = started.initialState;
+        let lastLegal = started.legalActions;
+        let terminal = null;
+
+        for (const action of parsed.actions) {
+            const result = this.applyAction(targetId, action);
+            lastState = result.state;
+            lastLegal = result.legalActions;
+            terminal = result.terminal;
+            if (terminal) {
+                break;
+            }
+        }
+
+        return {
+            gameId: targetId,
+            initialState: lastState,
+            legalActions: lastLegal,
+            terminal,
+            replayedActions: parsed.actions.length
+        };
+    }
+
+    _restoreCounter() {
+        if (typeof this._restoreCount !== 'number') {
+            this._restoreCount = 0;
+        }
+        this._restoreCount += 1;
+        return this._restoreCount;
     }
 
     closeGame(gameId) {
@@ -302,6 +382,24 @@ class InProcessEngine {
             finished: Boolean(game.finishedAt)
         };
     }
+}
+
+function _expandDeckCards(deck) {
+    if (!deck || !Array.isArray(deck.cards)) {
+        return [];
+    }
+    const expanded = [];
+    for (const entry of deck.cards) {
+        const id = entry && entry.id;
+        const count = entry && Number.isInteger(entry.count) ? entry.count : 1;
+        if (typeof id !== 'string') {
+            continue;
+        }
+        for (let i = 0; i < count; i += 1) {
+            expanded.push(id);
+        }
+    }
+    return expanded;
 }
 
 function _firstHouse(card) {

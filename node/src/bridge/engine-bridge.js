@@ -3,17 +3,19 @@
 
 const readline = require('readline');
 
+const { patchGlobalMathRandom } = require('./_seeded-random.js');
 const { parseFrame, emitFrame, BadFrameError } = require('./protocol.js');
 const {
     COMMANDS,
     EVENTS,
     isStartGameCommand,
     isApplyActionCommand,
-    isCloseGameCommand
+    isCloseGameCommand,
+    isSnapshotCommand,
+    isRestoreCommand
 } = require('./messages.js');
 const { InProcessEngine } = require('./in-process-engine.js');
 const { loadCardsByCode, archonDeckFromCardIds } = require('./_card-data.js');
-const { patchGlobalMathRandom } = require('./_seeded-random.js');
 
 const ERROR_CODES = Object.freeze({
     BAD_FRAME: 'bad-frame',
@@ -49,13 +51,60 @@ function handleStartGame(engine, cardData, frame) {
             deckA,
             deckB,
             seed: frame.seed,
-            gameId: frame.game_id
+            gameId: frame.game_id,
+            deckACardIds: frame.deck_a,
+            deckBCardIds: frame.deck_b
         });
         writeFrame({
             event: EVENTS.GAME_STARTED,
             game_id: result.gameId,
             state: result.initialState,
             legal_actions: result.legalActions
+        });
+    } catch (err) {
+        emitError(ERROR_CODES.START_FAILED, err.message || String(err), {
+            game_id: frame.game_id
+        });
+    }
+}
+
+function handleSnapshot(engine, frame) {
+    if (!isSnapshotCommand(frame)) {
+        emitError(ERROR_CODES.BAD_FRAME, 'invalid snapshot frame', { game_id: frame.game_id });
+        return;
+    }
+    if (!engine.hasGame(frame.game_id)) {
+        emitError(ERROR_CODES.UNKNOWN_GAME, `unknown game_id: ${frame.game_id}`, {
+            game_id: frame.game_id
+        });
+        return;
+    }
+    try {
+        const blob = engine.snapshot(frame.game_id);
+        writeFrame({
+            event: EVENTS.SNAPSHOT_TAKEN,
+            game_id: frame.game_id,
+            blob
+        });
+    } catch (err) {
+        emitError(ERROR_CODES.INTERNAL, err.message || String(err), { game_id: frame.game_id });
+    }
+}
+
+function handleRestore(engine, frame) {
+    if (!isRestoreCommand(frame)) {
+        emitError(ERROR_CODES.BAD_FRAME, 'invalid restore frame', { game_id: frame.game_id });
+        return;
+    }
+    try {
+        const result = engine.restore(frame.blob, frame.game_id);
+        writeFrame({
+            event: EVENTS.GAME_RESTORED,
+            game_id: result.gameId,
+            state: result.initialState,
+            legal_actions: result.legalActions,
+            terminal: result.terminal,
+            replayed_actions: result.replayedActions
         });
     } catch (err) {
         emitError(ERROR_CODES.START_FAILED, err.message || String(err), {
@@ -126,6 +175,12 @@ function dispatch(engine, cardData, line) {
             break;
         case COMMANDS.CLOSE_GAME:
             handleCloseGame(engine, frame);
+            break;
+        case COMMANDS.SNAPSHOT:
+            handleSnapshot(engine, frame);
+            break;
+        case COMMANDS.RESTORE:
+            handleRestore(engine, frame);
             break;
         default:
             emitError(ERROR_CODES.UNKNOWN_COMMAND, `unknown command: ${String(frame.command)}`, {

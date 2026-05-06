@@ -72,7 +72,7 @@ Phase 6 begins with a **time-boxed feasibility spike (≤ 1 week)** validating t
 
 ## Implementation
 
-- [ ] Phase 6 — `6-000-snapshot-restore-spike.md`: time-boxed (≤ 1 week) spike to add `snapshot` / `restore` RPC to the engine bridge; success criterion is round-trip equivalence on a 30-turn game
+- [x] Phase 6 — `6-000-snapshot-restore-spike.md`: time-boxed (≤ 1 week) spike to add `snapshot` / `restore` RPC to the engine bridge; success criterion is round-trip equivalence on a 30-turn game. **Outcome (2026-05-06):** Path A committed as an action-replay implementation of the snapshot/restore RPC. True deep-clone of `Game` is infeasible (`v8.serialize` rejects functions; keyteki has no native deserialize). Action-replay achieves byte-equivalent restore by also patching `crypto.randomUUID` to a deterministic Math.random-based variant at bridge load time. Restore cost is O(actions_from_root); 6-001 must amortize via tree reuse and/or root-only snapshots. See task Notes for the full breakdown.
 - [ ] Phase 6 — `6-001` through `6-008` rewritten: prepend "depends on 6-000 success" to every task; specify Path A by default with Path B fallback addressed in `6-001`'s Notes
 - [ ] Phase 6 — new task `6-009-determinization-sampler.md`: hidden-info sampling for play-time MCTS (consistent with observation history)
 - [ ] Phase 7 — `7-001-export-inference-bundle.md` extended: bundle now includes Node-side MCTS code, determinization sampler, and version manifest covering both

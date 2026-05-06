@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
+import uuid
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -175,6 +177,55 @@ class HeadlessEngineAdapter:
         if record is not None:
             record.record_action(action=action, next_state=view.state, terminal=terminal)
         return view
+
+    def snapshot(self, handle: GameHandle) -> bytes:
+        proc = self._require_proc()
+        frame = {"command": "snapshot", "game_id": handle}
+        proc.write_line(emit_frame(frame).rstrip("\n"))
+        response = self._await_event(proc, expected={"snapshot_taken"}, game_id=handle)
+        blob = response.get("blob")
+        if not isinstance(blob, dict):
+            raise GameAbortedError("malformed-event", "snapshot_taken missing 'blob' object")
+        return json.dumps(blob, separators=(",", ":"), sort_keys=True).encode("utf-8")
+
+    def restore(
+        self,
+        blob: bytes,
+        *,
+        new_handle: GameHandle | None = None,
+    ) -> StateView:
+        if self._closed:
+            raise RuntimeError("HeadlessEngineAdapter is closed")
+        proc = self._require_proc()
+
+        try:
+            decoded = json.loads(blob.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"snapshot blob is not valid JSON UTF-8: {exc}") from exc
+        if not isinstance(decoded, dict):
+            raise ValueError("snapshot blob must decode to a JSON object")
+        target_handle = new_handle if new_handle is not None else f"restore-{uuid.uuid4().hex[:8]}"
+        frame = {
+            "command": "restore",
+            "game_id": target_handle,
+            "blob": decoded,
+        }
+        proc.write_line(emit_frame(frame).rstrip("\n"))
+        response = self._await_event(
+            proc,
+            expected={"game_restored"},
+            game_id=target_handle,
+        )
+        terminal_payload = response.get("terminal")
+        terminal = (
+            Terminal(
+                winner=terminal_payload.get("winner"),
+                reason=terminal_payload.get("reason"),
+            )
+            if isinstance(terminal_payload, dict)
+            else None
+        )
+        return _state_view_from_event(response, terminal=terminal)
 
     def close(self, handle: GameHandle) -> None:
         if self._closed or self._proc is None:
