@@ -1,5 +1,5 @@
 ---
-updated: 2026-05-05T22:00:00Z
+updated: 2026-05-05T23:30:00Z
 mode: BUILD
 phase: 2
 ---
@@ -39,6 +39,8 @@ Recommendation: option 3 — split the integration test into its own follow-up P
 
 **Root cause hypothesis:** the bridge's compact state summary doesn't tell the heuristic which cards in hand are *actually playable right now* (hand has 7 cards, only those matching active house can be played, and the engine silently no-ops the rest). Without that, "play more cards per turn" devolves into spam-clicking, which random does better.
 
+**Independent confirmation (2026-05-05):** Cloned `crucibot/` (Java symbolic-AI prototype) read-only for evaluation. Its `PlannedMove.rateMove()` is a decision-level linear scorer over exactly the signals we're missing — `inPlay` creatures, opponent ready amber, distance-to-key, friends/enemies destroyed. This validates that 4-006 (enrich observation) is the correct unblocker, not heuristic re-tuning at the click level. Porting plan lives in `docs/tasks/backlog/4-006-enrich-observation-for-heuristic.md` Notes → "Reference scorer". Do not vendor crucibot code; observation-only prior art.
+
 **Files in flight (uncommitted):**
 - `node/src/bridge/in-process-engine.js` — adds `house` and `cardType` to click_card actions. Solid; could be committed independently as a v1 observation enrichment.
 - `python/src/helperbot/infrastructure/policies/_heuristic_rules.py` — pure scoring rules.
@@ -77,3 +79,4 @@ Recommendation: option 3 — split the integration test into its own follow-up P
 | Coverage `exclude_lines` adds `\\.\\.\\.$` so Protocol method stubs don't drag coverage below 100% | Avoids ceremonial coverage-pragma comments inside the domain layer's Protocol declarations | 2026-05-05 |
 | Numpy >= 2.0 added to runtime deps via task 2-005 | RandomPolicy + (future) encoder tensorization both want a single seedable RNG abstraction; numpy is the project's preferred numerical library and is allowed everywhere outside the torch ADR-002 exception | 2026-05-05 |
 | Commit + merge per phase boundary on `feat/phase-N-…` branches with `--no-ff` | User feedback (2026-05-05): keep phase boundaries visible in git history; avoid accumulating dirty state into the next phase | 2026-05-05 |
+| Adopt crucibot's `rateMove()` linear scorer + decision-category taxonomy as the heuristic baseline (in 4-006), without vendoring code or copying its mutable god-class design | Independent prior art validates that 2-006's 0/20 loss is an observation-richness gap, not a rule-design gap; provides a starting weight set that 4-004's 200-game eval can re-tune | 2026-05-05 |

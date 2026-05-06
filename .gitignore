@@ -32,6 +32,8 @@ coverage/
 runs/
 replays/
 evaluations/
+
+crucibot/
 *.onnx
 !releases/**/*.onnx
 
