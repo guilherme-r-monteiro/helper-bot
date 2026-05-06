@@ -30,6 +30,16 @@ if TYPE_CHECKING:
 _USAGE = "helperbot train --config <path> --seed <int> [--node <bin>] [--bridge-script <path>]"
 
 
+def _default_bridge_script_path() -> Path:
+    relative = Path("node") / "src" / "bridge" / "engine-bridge.js"
+    here = Path(__file__).resolve()
+    for ancestor in here.parents:
+        candidate = ancestor / relative
+        if candidate.exists():
+            return candidate
+    return Path.cwd() / relative
+
+
 def run(argv: Sequence[str]) -> int:
     parser = _build_parser()
     args = parser.parse_args(argv)
@@ -57,9 +67,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--bridge-script",
         type=Path,
-        default=(
-            Path(__file__).resolve().parents[4] / "node" / "src" / "bridge" / "engine-bridge.js"
-        ),
+        default=_default_bridge_script_path(),
     )
     parser.add_argument("--data-collector", default="heuristic")
     parser.add_argument("--checkpoint-dir", type=Path, default=None)
@@ -75,8 +83,8 @@ def _execute(args: argparse.Namespace) -> Any:
     config_payload = _load_config(config_path)
 
     train_config = _build_train_config(config_payload)
-    deck_pool = _resolve_deck_pool(config_payload)
-    schema = _resolve_schema(config_payload)
+    deck_pool = _resolve_deck_pool(config_payload, config_dir=config_path.parent)
+    schema = _resolve_schema(config_payload, deck_pool=deck_pool)
     data_collector = _resolve_data_collector(args.data_collector, seed=args.seed)
 
     runs_dir = Path(args.runs_dir or config_payload.get("runs_dir") or "runs")
@@ -252,31 +260,89 @@ def _build_train_config(payload: Mapping[str, Any]) -> TrainConfig:
     )
 
 
-def _resolve_deck_pool(payload: Mapping[str, Any]) -> Sequence[Sequence[str]]:
+def _resolve_deck_pool(
+    payload: Mapping[str, Any], *, config_dir: Path | None = None
+) -> Sequence[Sequence[str]]:
     decks = payload.get("decks")
     if not isinstance(decks, list) or not decks:
-        raise ValueError("config 'decks' must be a non-empty list of deck IDs")
-    return tuple((str(deck),) for deck in decks)
+        raise ValueError(
+            "config 'decks' must be a non-empty list of card-ID arrays or deck-file paths"
+        )
+    pool: list[tuple[str, ...]] = []
+    for entry in decks:
+        if isinstance(entry, list):
+            pool.append(tuple(str(card) for card in entry))
+        elif isinstance(entry, str):
+            pool.append(tuple(_load_deck_file(entry, config_dir=config_dir)))
+        else:
+            raise ValueError(
+                "config 'decks' entry must be a JSON array or string path, "
+                f"got {type(entry).__name__}"
+            )
+    return tuple(pool)
 
 
-def _resolve_schema(payload: Mapping[str, Any]) -> EncodingSchema:
+def _load_deck_file(path_str: str, *, config_dir: Path | None) -> list[str]:
+    candidates: list[Path] = []
+    raw = Path(path_str)
+    if raw.is_absolute():
+        candidates.append(raw)
+    else:
+        if config_dir is not None:
+            candidates.append((config_dir / raw).resolve())
+        candidates.append((Path.cwd() / raw).resolve())
+        repo_root = _find_repo_root()
+        if repo_root is not None:
+            candidates.append((repo_root / raw).resolve())
+    for candidate in candidates:
+        if candidate.exists():
+            data = json.loads(candidate.read_text(encoding="utf-8"))
+            if not isinstance(data, list):
+                raise ValueError(f"deck file {candidate} must be a JSON array")
+            return [str(card) for card in data]
+    searched = ", ".join(str(c) for c in candidates)
+    raise FileNotFoundError(f"deck file not found: {path_str!r} (searched: {searched})")
+
+
+def _find_repo_root() -> Path | None:
+    here = Path(__file__).resolve()
+    for ancestor in here.parents:
+        if (ancestor / "node" / "src" / "bridge" / "engine-bridge.js").exists():
+            return ancestor
+    return None
+
+
+def _resolve_schema(
+    payload: Mapping[str, Any], *, deck_pool: Sequence[Sequence[str]] | None = None
+) -> EncodingSchema:
     schema_payload = payload.get("encoding")
     if isinstance(schema_payload, Mapping):
         path = schema_payload.get("schema_path")
         if isinstance(path, str) and path:
             return EncodingSchema.from_json_string(Path(path).read_text(encoding="utf-8"))
     cards = payload.get("encoding_cards")
+    card_dim = (
+        int(payload.get("network", {}).get("card_dim", 64))
+        if isinstance(payload.get("network"), Mapping)
+        else 64
+    )
     if isinstance(cards, list) and cards:
         return EncodingSchema(
             card_vocabulary=tuple(CardId(str(c)) for c in cards),
-            card_dim=int(payload.get("network", {}).get("card_dim", 64))
-            if isinstance(payload.get("network"), Mapping)
-            else 64,
+            card_dim=card_dim,
             feature_layout=FeatureLayout(keys=()),
         )
+    if deck_pool:
+        derived = sorted({card for deck in deck_pool for card in deck})
+        if derived:
+            return EncodingSchema(
+                card_vocabulary=tuple(CardId(c) for c in derived),
+                card_dim=card_dim,
+                feature_layout=FeatureLayout(keys=()),
+            )
     raise ValueError(
-        "config must specify either 'encoding.schema_path' or 'encoding_cards' "
-        "for the EncodingSchema"
+        "config must specify either 'encoding.schema_path', 'encoding_cards', or non-empty 'decks' "
+        "(so the encoding vocabulary can be derived from the deck-pool union)"
     )
 
 

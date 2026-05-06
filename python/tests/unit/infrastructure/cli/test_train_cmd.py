@@ -145,9 +145,35 @@ class TestResolveDeckPool:
         with pytest.raises(ValueError, match="decks"):
             _resolve_deck_pool({"decks": []})
 
-    def test_decks_become_single_card_decks(self) -> None:
-        pool = _resolve_deck_pool({"decks": ["alpha", "beta"]})
-        assert pool == (("alpha",), ("beta",))
+    def test_inline_card_arrays_used_as_decks(self) -> None:
+        pool = _resolve_deck_pool({"decks": [["anger", "anger"], ["foggify"]]})
+        assert pool == (("anger", "anger"), ("foggify",))
+
+    def test_string_entry_resolved_as_deck_file_path(self, tmp_path: Path) -> None:
+        deck_file = tmp_path / "tiny.json"
+        deck_file.write_text('["anger", "foggify"]', encoding="utf-8")
+        pool = _resolve_deck_pool(
+            {"decks": [str(deck_file)]},
+            config_dir=tmp_path,
+        )
+        assert pool == (("anger", "foggify"),)
+
+    def test_string_entry_resolved_relative_to_config_dir(self, tmp_path: Path) -> None:
+        deck_file = tmp_path / "tiny.json"
+        deck_file.write_text('["anger"]', encoding="utf-8")
+        pool = _resolve_deck_pool(
+            {"decks": ["tiny.json"]},
+            config_dir=tmp_path,
+        )
+        assert pool == (("anger",),)
+
+    def test_missing_deck_file_raises(self, tmp_path: Path) -> None:
+        with pytest.raises(FileNotFoundError, match="deck file not found"):
+            _resolve_deck_pool({"decks": ["nope.json"]}, config_dir=tmp_path)
+
+    def test_non_string_non_list_entry_rejected(self) -> None:
+        with pytest.raises(ValueError, match="must be a JSON array or string path"):
+            _resolve_deck_pool({"decks": [42]})
 
 
 class TestResolveSchema:
@@ -158,6 +184,23 @@ class TestResolveSchema:
     def test_no_encoding_information_rejected(self) -> None:
         with pytest.raises(ValueError, match="encoding"):
             _resolve_schema({})
+
+    def test_schema_derived_from_deck_pool_when_encoding_cards_omitted(self) -> None:
+        schema = _resolve_schema(
+            {},
+            deck_pool=(("anger", "foggify"), ("foggify", "ancient-bear")),
+        )
+        assert schema.vocabulary_size == 3
+        assert "anger" in schema.card_vocabulary
+        assert "ancient-bear" in schema.card_vocabulary
+
+    def test_explicit_encoding_cards_takes_precedence_over_deck_pool(self) -> None:
+        schema = _resolve_schema(
+            {"encoding_cards": ["only-this"]},
+            deck_pool=(("ignored",),),
+        )
+        assert schema.vocabulary_size == 1
+        assert schema.card_vocabulary == ("only-this",)
 
 
 class TestResolveDataCollector:

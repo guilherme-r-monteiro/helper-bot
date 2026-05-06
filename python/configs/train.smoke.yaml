@@ -13,12 +13,8 @@ network:
   action_encoder_hidden: 64
 
 decks:
-  - common-deck
-
-encoding_cards:
-  - card-000
-  - card-001
-  - card-002
+  - node/test/e2e/_fixtures/deck-a.json
+  - node/test/e2e/_fixtures/deck-b.json
 
 runs_dir: runs
 checkpoint_dir: runs/checkpoints
