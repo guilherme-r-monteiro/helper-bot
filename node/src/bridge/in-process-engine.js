@@ -188,7 +188,9 @@ class InProcessEngine {
                 player: player.name,
                 cardId: card.uuid,
                 cardName: card.name,
-                location: card.location || null
+                location: card.location || null,
+                house: _firstHouse(card),
+                cardType: card.type || null
             });
         };
 
@@ -256,6 +258,20 @@ class InProcessEngine {
             finished: Boolean(game.finishedAt)
         };
     }
+}
+
+function _firstHouse(card) {
+    if (typeof card.getHouses === 'function') {
+        try {
+            const houses = card.getHouses();
+            if (Array.isArray(houses) && houses.length > 0) {
+                return houses[0];
+            }
+        } catch (_e) {
+            // fall through
+        }
+    }
+    return card.printedHouse || null;
 }
 
 function textOf(value) {

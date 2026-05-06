@@ -28,7 +28,7 @@ Run the formal REQ-005 acceptance evaluation: HeuristicPolicy vs RandomPolicy ov
 
 ### Depends on
 
-- 4-003, 2-006
+- 4-003, 2-006, 4-006
 
 ## Acceptance Criteria
 
@@ -47,3 +47,5 @@ Expected: passes; report files exist.
 ## Notes
 
 If acceptance fails, file `2-NNN-refine-heuristic-*.md` tasks in backlog and iterate on `_heuristic_rules.py` until it passes. Do NOT lower the threshold.
+
+The heuristic baseline against which 4-006 retunes is informed by `crucibot/`'s `PlannedMove.rateMove()` linear scorer (see `4-006` Notes → "Reference scorer"). If this 200-game evaluation falls short of 95%, prefer re-tuning the weights of the ported scorer (or expanding the per-decision categories `play / discard / reap / fight / action / ignore` from crucibot's `evaluateBestMoves`) before considering structural changes.
