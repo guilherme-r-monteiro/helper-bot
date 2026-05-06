@@ -1,5 +1,35 @@
 'use strict';
 
+/*
+ * Compact state observation produced by `_summarizeState`.
+ *
+ * Per-player slice fields (extends the v1 schema documented in 1-005):
+ *   inPlay: array of {
+ *       uuid: string,                      // card.uuid
+ *       cardId: string,                    // card.id (card-pool identity)
+ *       name: string,                      // card.name
+ *       type: string,                      // card.type ('creature', 'artifact', ...)
+ *       house: string|null,                // current house (effect-aware via card.getHouses())
+ *       power: number,                     // creature power, 0 for non-creatures
+ *       amber: number,                     // amber tokens currently on the card
+ *       exhausted: boolean,                // card.exhausted
+ *       ready: boolean                     // !card.exhausted (convenience for the heuristic)
+ *   }
+ *   opponentAmber: number                  // sum of `amber` across opponent in-play creatures
+ *   houseCardCounts: object<string, int>   // {<house>: <count of cards in hand of that house>}
+ *                                          //   used at house-pick time to rank menu_button
+ *                                          //   options before hand cards are surfaced as
+ *                                          //   click_card actions
+ *
+ * Per-action `click_card` field added by 4-006:
+ *   playable: boolean                      // true iff the click is expected to advance the
+ *                                          //   game state (selectable from a prompt, OR a
+ *                                          //   hand card whose printed house matches the
+ *                                          //   active house, OR an in-play card whose
+ *                                          //   house matches the active house). When false
+ *                                          //   the engine will silently no-op the click.
+ */
+
 const path = require('path');
 
 const KEYTEKI_ROOT = path.resolve(__dirname, '..', '..', '..', 'keyteki');
@@ -177,7 +207,7 @@ class InProcessEngine {
     _enumerateLegalActions(game) {
         const actions = [];
         const seen = new Set();
-        const pushClick = (player, card) => {
+        const pushClick = (player, card, source) => {
             const key = `click:${player.name}:${card.uuid}`;
             if (seen.has(key)) {
                 return;
@@ -190,7 +220,8 @@ class InProcessEngine {
                 cardName: card.name,
                 location: card.location || null,
                 house: _firstHouse(card),
-                cardType: card.type || null
+                cardType: card.type || null,
+                playable: _isPlayable(card, player, game, source)
             });
         };
 
@@ -213,7 +244,7 @@ class InProcessEngine {
             }
 
             for (const card of promptState.selectableCards || []) {
-                pushClick(player, card);
+                pushClick(player, card, 'prompt');
             }
 
             if (
@@ -222,10 +253,10 @@ class InProcessEngine {
                 game.activePlayer.name === player.name
             ) {
                 for (const card of player.hand || []) {
-                    pushClick(player, card);
+                    pushClick(player, card, 'hand');
                 }
                 for (const card of player.cardsInPlay || []) {
-                    pushClick(player, card);
+                    pushClick(player, card, 'play');
                 }
             }
         }
@@ -233,27 +264,40 @@ class InProcessEngine {
     }
 
     _summarizeState(game) {
-        const players = game.getPlayers().map((player) => ({
-            name: player.name,
-            amber: player.amber || 0,
-            chains: player.chains || 0,
-            keys: countKeys(player.keys),
-            handSize: (player.hand || []).length,
-            deckSize: (player.deck || []).length,
-            discardSize: (player.discard || []).length,
-            archivesSize: (player.archives || []).length,
-            inPlayCount: (player.cardsInPlay || []).length,
-            houses: player.houses || [],
-            activeHouse: player.activeHouse || null,
-            promptMenuTitle: textOf(player.promptState.menuTitle),
-            promptTitle: textOf(player.promptState.promptTitle)
-        }));
+        const playerSlices = game.getPlayers().map((player) => {
+            const inPlay = _summarizeInPlay(player);
+            return {
+                name: player.name,
+                amber: player.amber || 0,
+                chains: player.chains || 0,
+                keys: countKeys(player.keys),
+                handSize: (player.hand || []).length,
+                deckSize: (player.deck || []).length,
+                discardSize: (player.discard || []).length,
+                archivesSize: (player.archives || []).length,
+                inPlayCount: (player.cardsInPlay || []).length,
+                inPlay,
+                houseCardCounts: _summarizeHandHouseCounts(player),
+                houses: player.houses || [],
+                activeHouse: player.activeHouse || null,
+                promptMenuTitle: textOf(player.promptState.menuTitle),
+                promptTitle: textOf(player.promptState.promptTitle)
+            };
+        });
+
+        for (let i = 0; i < playerSlices.length; i += 1) {
+            const opponent = playerSlices[(i + 1) % playerSlices.length];
+            playerSlices[i].opponentAmber = (opponent ? opponent.inPlay : []).reduce(
+                (sum, card) => sum + (card.amber || 0),
+                0
+            );
+        }
 
         return {
             currentPhase: game.currentPhase || '',
             activePlayer: game.activePlayer ? game.activePlayer.name : null,
             round: game.round || 0,
-            players,
+            players: playerSlices,
             winner: game.winner ? game.winner.name : null,
             finished: Boolean(game.finishedAt)
         };
@@ -272,6 +316,76 @@ function _firstHouse(card) {
         }
     }
     return card.printedHouse || null;
+}
+
+function _cardHouses(card) {
+    if (typeof card.getHouses === 'function') {
+        try {
+            const houses = card.getHouses();
+            if (Array.isArray(houses)) {
+                return houses;
+            }
+        } catch (_e) {
+            // fall through
+        }
+    }
+    return card.printedHouse ? [card.printedHouse] : [];
+}
+
+function _isPlayable(card, player, game, source) {
+    if (source === 'prompt') {
+        return true;
+    }
+    if (!game || !game.activePlayer || game.activePlayer.name !== player.name) {
+        return false;
+    }
+    const activeHouse = player.activeHouse || null;
+    if (activeHouse === null) {
+        return false;
+    }
+    const houses = _cardHouses(card).map((h) => (typeof h === 'string' ? h.toLowerCase() : ''));
+    return houses.includes(activeHouse.toLowerCase());
+}
+
+function _summarizeHandHouseCounts(player) {
+    const counts = {};
+    for (const card of player.hand || []) {
+        const house = _firstHouse(card);
+        if (!house) {
+            continue;
+        }
+        const key = String(house).toLowerCase();
+        counts[key] = (counts[key] || 0) + 1;
+    }
+    return counts;
+}
+
+function _summarizeInPlay(player) {
+    const inPlay = [];
+    for (const card of player.cardsInPlay || []) {
+        const power = typeof card.getPower === 'function' ? _safeNumber(() => card.getPower()) : 0;
+        inPlay.push({
+            uuid: card.uuid,
+            cardId: card.id || card.cardId || null,
+            name: card.name || null,
+            type: card.type || null,
+            house: _firstHouse(card),
+            power,
+            amber: typeof card.amber === 'number' ? card.amber : 0,
+            exhausted: Boolean(card.exhausted),
+            ready: !card.exhausted
+        });
+    }
+    return inPlay;
+}
+
+function _safeNumber(fn) {
+    try {
+        const value = fn();
+        return typeof value === 'number' && Number.isFinite(value) ? value : 0;
+    } catch (_e) {
+        return 0;
+    }
 }
 
 function textOf(value) {

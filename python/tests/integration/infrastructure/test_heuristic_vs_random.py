@@ -18,20 +18,8 @@ from .conftest import DECK_FIXTURES_DIR
 if TYPE_CHECKING:
     from pathlib import Path
 
-pytestmark = pytest.mark.skip(
-    reason=(
-        "Heuristic-vs-random matchup acceptance is deferred to task 4-004 "
-        "(REQ-005 acceptance, 200 games, full eval harness) and depends on task "
-        "4-006 (engine observation enrichment). The current compact state summary "
-        "does not expose playable-card / in-play / opponent-amber signals, so the "
-        "heuristic cannot beat random in this smoke driver. See "
-        "docs/tasks/backlog/4-006-enrich-observation-for-heuristic.md and "
-        "docs/tasks/backlog/4-004-req-005-acceptance-heuristic-vs-random.md."
-    )
-)
-
 GAMES = 20
-HEURISTIC_WIN_FLOOR = 0.3
+HEURISTIC_WIN_FLOOR = 0.8
 MAX_ACTIONS = 10_000
 
 
