@@ -1,7 +1,7 @@
 ---
 id: 3-001
 title: IReplayStore port + Episode JSONL serialization
-status: backlog
+status: completed
 phase: 3
 prd-ref: REQ-011
 created: 2026-05-05

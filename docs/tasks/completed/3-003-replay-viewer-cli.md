@@ -1,7 +1,7 @@
 ---
 id: 3-003
 title: helperbot replay <game-id> — step-through replay viewer
-status: backlog
+status: completed
 phase: 3
 prd-ref: REQ-011
 created: 2026-05-05

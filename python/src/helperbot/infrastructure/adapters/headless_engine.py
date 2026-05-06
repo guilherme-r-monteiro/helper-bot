@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import contextlib
+import logging
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from helperbot.application.ports.game_engine import (
@@ -8,7 +10,11 @@ from helperbot.application.ports.game_engine import (
     StateView,
     Terminal,
 )
+from helperbot.domain.action import action_from_wire
+from helperbot.domain.episode import Episode, EpisodeStep
 from helperbot.domain.errors import GameAbortedError
+from helperbot.domain.outcome import Outcome
+from helperbot.domain.state import GameState
 
 from ._protocol import BadFrameError, emit_frame, parse_frame
 from ._subprocess import LineBufferedSubprocess
@@ -17,9 +23,50 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
     from types import TracebackType
 
+    from helperbot.application.ports.replay_store import IReplayStore
+
 _FRAME_TIMEOUT_SECONDS = 30.0
 _MAX_DESYNC_FRAMES = 100
 _DEFAULT_RECYCLE_AFTER_GAMES = 200
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _GameRecord:
+    steps: list[EpisodeStep] = field(default_factory=list)
+    last_state: GameState | None = None
+    terminal: Terminal | None = None
+
+    def initialize(self, state: Mapping[str, Any]) -> None:
+        self.last_state = GameState(engine_view=dict(state))
+
+    def record_action(
+        self,
+        action: Mapping[str, Any],
+        next_state: Mapping[str, Any],
+        terminal: Terminal | None,
+    ) -> None:
+        if self.last_state is None:
+            return
+        self.steps.append(EpisodeStep(state=self.last_state, action=action_from_wire(action)))
+        self.last_state = GameState(engine_view=dict(next_state))
+        if terminal is not None:
+            self.terminal = terminal
+
+    def build_episode(self) -> Episode:
+        steps = list(self.steps)
+        if self.last_state is not None:
+            steps.append(EpisodeStep(state=self.last_state, action=None))
+        return Episode(steps=tuple(steps), outcome=_outcome_from_terminal(self.terminal))
+
+
+def _outcome_from_terminal(terminal: Terminal | None) -> Outcome:
+    if terminal is None or terminal.winner is None:
+        return Outcome.DISCONNECTED
+    if terminal.reason and "internal" in terminal.reason.lower():
+        return Outcome.INTERNAL_ERROR
+    return Outcome.WINNER
 
 
 class HeadlessEngineAdapter:
@@ -33,6 +80,7 @@ class HeadlessEngineAdapter:
         frame_timeout_seconds: float = _FRAME_TIMEOUT_SECONDS,
         recycle_after_games: int = _DEFAULT_RECYCLE_AFTER_GAMES,
         on_recycle: Callable[[int], None] | None = None,
+        replay_store: IReplayStore | None = None,
     ) -> None:
         if recycle_after_games < 1:
             raise ValueError("recycle_after_games must be >= 1")
@@ -42,10 +90,12 @@ class HeadlessEngineAdapter:
         self._frame_timeout_seconds = frame_timeout_seconds
         self._recycle_after_games = recycle_after_games
         self._on_recycle = on_recycle
+        self._replay_store = replay_store
         self._proc: LineBufferedSubprocess | None = None
         self._closed = False
         self._games_on_current_proc = 0
         self._recycle_count = 0
+        self._records: dict[str, _GameRecord] = {}
 
     @property
     def recycle_count(self) -> int:
@@ -92,7 +142,12 @@ class HeadlessEngineAdapter:
         }
         proc.write_line(emit_frame(frame).rstrip("\n"))
         response = self._await_event(proc, expected={"game_started"}, game_id=handle)
-        return _state_view_from_event(response, terminal=None)
+        view = _state_view_from_event(response, terminal=None)
+        if self._replay_store is not None:
+            record = _GameRecord()
+            record.initialize(view.state)
+            self._records[handle] = record
+        return view
 
     def observe(self, handle: GameHandle) -> StateView:
         raise NotImplementedError("observe is not yet supported by the headless bridge")
@@ -115,18 +170,34 @@ class HeadlessEngineAdapter:
             if isinstance(terminal_payload, dict)
             else None
         )
-        return _state_view_from_event(response, terminal=terminal)
+        view = _state_view_from_event(response, terminal=terminal)
+        record = self._records.get(handle)
+        if record is not None:
+            record.record_action(action=action, next_state=view.state, terminal=terminal)
+        return view
 
     def close(self, handle: GameHandle) -> None:
         if self._closed or self._proc is None:
+            self._records.pop(handle, None)
             return
         frame = {"command": "close_game", "game_id": handle}
         if self._proc.is_alive():
             with contextlib.suppress(RuntimeError, BrokenPipeError):
                 self._proc.write_line(emit_frame(frame).rstrip("\n"))
+        self._persist_replay(handle)
         self._games_on_current_proc += 1
         if self._games_on_current_proc >= self._recycle_after_games:
             self._recycle()
+
+    def _persist_replay(self, handle: GameHandle) -> None:
+        record = self._records.pop(handle, None)
+        if record is None or self._replay_store is None:
+            return
+        try:
+            episode = record.build_episode()
+            self._replay_store.write(episode)
+        except Exception:
+            logger.warning("failed to persist replay for game_id=%s", handle, exc_info=True)
 
     def shutdown(self) -> None:
         if self._closed:
