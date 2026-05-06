@@ -87,6 +87,8 @@ addopts = [
     "--strict-config",
     "--cov=helperbot.domain",
     "--cov=helperbot.application",
+    "--cov=helperbot.infrastructure.policies",
+    "--cov=helperbot.infrastructure.cli",
     "--cov-report=term-missing",
     "--cov-fail-under=80",
 ]
@@ -98,7 +100,12 @@ markers = [
 
 [tool.coverage.run]
 branch = true
-source = ["helperbot.domain", "helperbot.application"]
+source = [
+    "helperbot.domain",
+    "helperbot.application",
+    "helperbot.infrastructure.policies",
+    "helperbot.infrastructure.cli",
+]
 
 [tool.coverage.report]
 fail_under = 80
@@ -107,6 +114,7 @@ exclude_lines = [
     "raise NotImplementedError",
     "if TYPE_CHECKING:",
     "\\.\\.\\.$",
+    "if __name__ == .__main__.:",
 ]
 
 [tool.importlinter]

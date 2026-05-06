@@ -14,13 +14,16 @@ from helperbot.infrastructure.policies._heuristic_rules import (
     SCORE_HAND_CARD_CLICK,
     SCORE_HOUSE_PICK,
     SCORE_KEEP_HAND,
+    SCORE_OFF_HOUSE_HAND_CLICK,
     SCORE_PLAY_AREA_CLICK,
+    SCORE_PLAY_THIS,
     SCORE_START_GAME,
     score_action,
     score_card_click,
     score_end_turn,
     score_house_pick,
     score_keep_hand,
+    score_play_prompt,
     score_start_game,
 )
 from helperbot.infrastructure.policies.heuristic_policy import HeuristicPolicy
@@ -86,6 +89,40 @@ class TestRules:
         assert score_action(_click("hand")) == SCORE_HAND_CARD_CLICK
         assert score_action(_menu("brobnar")) == SCORE_HOUSE_PICK
 
+    def test_menu_only_rules_skip_card_click_actions(self) -> None:
+        click = _click("hand")
+        assert score_keep_hand(click) is None
+        assert score_start_game(click) is None
+        assert score_house_pick(click) is None
+        assert score_end_turn(click) is None
+        assert score_play_prompt(click) is None
+
+    def test_score_play_prompt_recognises_each_known_text(self) -> None:
+        for text in (
+            "Play this creature",
+            "Play this action",
+            "Play this artifact",
+            "Play this upgrade",
+            "Use this card's action ability",
+            "Use this card's omni ability",
+            "Reap with this creature",
+            "Fight with this creature",
+        ):
+            assert score_play_prompt(_menu(text)) == SCORE_PLAY_THIS
+        assert score_play_prompt(_menu("Snooze")) is None
+
+    def test_off_house_play_area_click_demoted(self) -> None:
+        action = Action(
+            kind=ActionKind.CARD_CLICKED,
+            payload={"location": "play area", "house": "logos", "cardId": "x"},
+        )
+        assert score_card_click(action, active_house="brobnar") == SCORE_OFF_HOUSE_HAND_CLICK
+
+    def test_text_lower_handles_non_string_payload_text(self) -> None:
+        action = Action(kind=ActionKind.MENU_BUTTON, payload={"text": 123})
+        assert score_keep_hand(action) is None
+        assert score_action(action) == SCORE_DEFAULT
+
 
 class TestHeuristicPolicy:
     def test_picks_highest_scoring_action(self) -> None:
@@ -112,3 +149,77 @@ class TestHeuristicPolicy:
         actions = [_menu("Snooze"), _menu("Slumber"), _menu("Doze")]
         chosen, _ = HeuristicPolicy().select_action(GameState(), actions)
         assert chosen == actions[0]
+
+    def test_infers_active_house_from_engine_view_active_player(self) -> None:
+        state = GameState(
+            engine_view={
+                "activePlayer": "alice",
+                "players": [
+                    {"name": "alice", "activeHouse": "brobnar"},
+                    {"name": "bob", "activeHouse": "logos"},
+                ],
+            },
+        )
+        on_house = Action(
+            kind=ActionKind.CARD_CLICKED,
+            payload={"location": "hand", "house": "brobnar", "cardId": "x"},
+        )
+        off_house = Action(
+            kind=ActionKind.CARD_CLICKED,
+            payload={"location": "hand", "house": "logos", "cardId": "y"},
+        )
+        chosen, _ = HeuristicPolicy().select_action(state, [off_house, on_house])
+        assert chosen == on_house
+
+    def test_infers_active_house_from_action_payload_when_engine_view_silent(
+        self,
+    ) -> None:
+        state = GameState(engine_view={"activePlayer": "ghost", "players": []})
+        action_with_house = Action(
+            kind=ActionKind.CARD_CLICKED,
+            payload={"location": "hand", "house": "logos", "cardId": "z"},
+        )
+        end_turn = _menu("End Turn")
+        chosen, _ = HeuristicPolicy().select_action(state, [end_turn, action_with_house])
+        assert chosen == action_with_house
+
+    def test_infer_active_house_handles_non_dict_player_entries(self) -> None:
+        state = GameState(
+            engine_view={
+                "activePlayer": "alice",
+                "players": ["not-a-dict", {"name": "alice", "activeHouse": "untamed"}],
+            },
+        )
+        on_house = Action(
+            kind=ActionKind.CARD_CLICKED,
+            payload={"location": "hand", "house": "untamed", "cardId": "x"},
+        )
+        off_house = Action(
+            kind=ActionKind.CARD_CLICKED,
+            payload={"location": "hand", "house": "logos", "cardId": "y"},
+        )
+        chosen, _ = HeuristicPolicy().select_action(state, [off_house, on_house])
+        assert chosen == on_house
+
+    def test_infer_active_house_falls_through_when_no_signal(self) -> None:
+        state = GameState(engine_view={})
+        actions = [_menu("End Turn"), _menu("Yes")]
+        chosen, _ = HeuristicPolicy().select_action(state, actions)
+        assert chosen == actions[1]
+
+    def test_infer_active_house_skips_matched_player_with_missing_active_house(
+        self,
+    ) -> None:
+        state = GameState(
+            engine_view={
+                "activePlayer": "alice",
+                "players": [{"name": "alice", "activeHouse": None}],
+            },
+        )
+        action_with_house = Action(
+            kind=ActionKind.CARD_CLICKED,
+            payload={"location": "hand", "house": "logos", "cardId": "z"},
+        )
+        end_turn = _menu("End Turn")
+        chosen, _ = HeuristicPolicy().select_action(state, [end_turn, action_with_house])
+        assert chosen == action_with_house
