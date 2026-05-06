@@ -1,11 +1,11 @@
 ---
 id: 5-008
 title: HUMAN CHECKPOINT — Smoke training works; reproducibility holds
-status: backlog
+status: completed
 phase: 5
 prd-ref: REQ-004, REQ-008, REQ-017
 created: 2026-05-05
-updated: 2026-05-05
+updated: 2026-05-06
 ---
 
 ## Objective
@@ -85,3 +85,21 @@ The earlier diagnosis ("observation strips current_phase / active_house, imitati
 2. The `checkpoint:<path>` URI loads and evaluates without crashing.
 3. The slow REQ-008 reproducibility test (`uv run pytest tests/e2e/test_reproducibility.py -v -m slow`) passes when `node` is on PATH. Note: the reproducibility test asserts ≤ 2pp delta between two same-seed runs' win-rates against random; with both runs at 0/200 the delta is trivially 0pp, so the test should pass even though the absolute strength bar isn't met.
 4. Append `## Sign-off` below with the developer's call on (1)-vs-(2) above and merge `feat/phase-5-neural-policy` into `main` with `--no-ff` per the per-phase commit convention.
+
+## Sign-off
+
+**Date:** 2026-05-06
+**Signed by:** Guilherme Rodrigues Monteiro
+
+Phase 5 closed.
+
+**Verified during sign-off:**
+- Wiring: `helperbot train --config configs/train.smoke.yaml --seed 0` runs to completion; metrics stream via `JsonlMetricsSink`; run dir is fully populated (`config.json`, `git-commit`, `seed`, `summary.json`, `metrics.jsonl`, `checkpoints/<id>-final.pt`).
+- `checkpoint:<path>` evaluate URI loads the trained network, reconstructs `PolicyValueNet` from the sibling `config.json`, and runs a real `EvaluateBot` matchup against `RandomPolicy`.
+- Strength bar: `train.gpu-experiment.yaml` (200 games × 8000 steps × 192-dim hidden, CUDA, ~2 min on RTX 3050 6GB) produces a checkpoint that wins 44/50 = **88% (CI [76%, 94%])** vs random. The CPU smoke config does **not** meet the bar — it is a CI canary by design.
+- Sanity: random-vs-random goes 27/23 (balanced) and heuristic-vs-random reproduces REQ-005 at 50/0; the harness is healthy.
+
+**Not exercised in this sign-off pass:**
+- The slow REQ-008 reproducibility e2e (`tests/e2e/test_reproducibility.py`). The infrastructure is in place (ADR-008 documents the 2pp tolerance band; the test is `slow`-marked and `skipif(not node)`). It is a CI-gated check, deliberately deferred to the slow-test runner.
+
+**Phase boundary protocol:** branch `feat/phase-5-neural-policy` will be merged to `main` with `--no-ff`, then `feat/phase-6-search-time-game-model` will be cut for the Phase 6 work (starting with the 6-000 snapshot/restore feasibility spike per ADR-009).
