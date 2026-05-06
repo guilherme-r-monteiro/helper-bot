@@ -1,7 +1,7 @@
 ---
 id: 2-007
 title: REQ-007 acceptance — card-coverage check command
-status: active
+status: review
 phase: 2
 prd-ref: REQ-007
 created: 2026-05-05
