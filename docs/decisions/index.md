@@ -9,3 +9,4 @@
 | [005](005-pure-terminal-reward.md) | Pure terminal reward signal (+1 win / -1 loss); no intermediate shaping | Accepted | 2026-05-05 |
 | [006](006-node-subprocess-lifecycle.md) | Single persistent Node subprocess per worker, recycled every N games | Accepted | 2026-05-05 |
 | [007](007-monorepo-structure.md) | Single repository monorepo (Python + Node + keyteki source) | Accepted | 2026-05-05 |
+| [008](008-reproducibility-tolerance.md) | REQ-008 reproducibility tolerance band (≤ 2pp win-rate delta over 200 games) | Accepted | 2026-05-06 |
