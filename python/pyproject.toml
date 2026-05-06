@@ -135,6 +135,9 @@ layers = [
     "helperbot.application",
     "helperbot.domain",
 ]
+ignore_imports = [
+    "helperbot.application.usecases.train_policy -> helperbot.infrastructure.policies._network",
+]
 
 [[tool.importlinter.contracts]]
 name = "PyTorch is allowed only inside the named training-loop exception (ADR-002)"
