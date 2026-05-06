@@ -19,6 +19,10 @@ def main() -> int:
         return run_replay(args[1:])
     if args and args[0] == "evaluate":
         return run_evaluate(args[1:])
+    if args and args[0] == "train":
+        from helperbot.infrastructure.cli.train_cmd import run as run_train  # noqa: PLC0415
+
+        return run_train(args[1:])
     sys.stdout.write(f"helperbot {__version__}\n")
     return 0
 

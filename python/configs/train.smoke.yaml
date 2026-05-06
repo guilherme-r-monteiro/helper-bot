@@ -1,0 +1,19 @@
+n_self_play_games: 30
+train_steps: 80
+batch_size: 32
+learning_rate: 0.001
+value_loss_weight: 0.5
+
+network:
+  card_dim: 24
+  hidden_dim: 64
+  trunk_hidden: 96
+  trunk_layers: 2
+  max_zone_size: 12
+  action_encoder_hidden: 64
+
+decks:
+  - node/test/e2e/_fixtures/deck-a.json
+  - node/test/e2e/_fixtures/deck-b.json
+
+runs_dir: runs

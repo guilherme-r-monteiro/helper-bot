@@ -57,4 +57,8 @@ HelperBot's training loop runs continuously interleaved. Self-play workers are a
 
 ## Review Date
 
-Revisit if (a) we ever go multi-machine, (b) we observe replay-buffer staleness causing training instability that workarounds don't fix.
+Revisit if (a) we ever go multi-machine, (b) we observe replay-buffer staleness causing training instability that workarounds don't fix, (c) the search-time game model spike (6-000, per ADR-009) commits to Path B fallback — under Path B the per-simulation cost rises substantially, which forces a re-tuning of the workers-per-trainer ratio and the sims-per-move target. The principle of continuous interleaved scheduling is preserved either way; only the constants change.
+
+## Related Decisions
+
+- ADR-009 (search-time game model) — the workers in this loop run perfect-info MCTS using the snapshot/restore RPC delivered by the 6-000 spike. Tuning depends on spike outcome.

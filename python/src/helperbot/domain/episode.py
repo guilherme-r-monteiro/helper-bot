@@ -104,6 +104,14 @@ def _step_to_wire(step: EpisodeStep) -> dict[str, Any]:
     }
 
 
+def step_to_wire(step: EpisodeStep) -> dict[str, Any]:
+    return _step_to_wire(step)
+
+
+def step_from_wire(frame: Mapping[str, Any]) -> EpisodeStep:
+    return _step_from_wire(frame)
+
+
 def _step_from_wire(frame: Mapping[str, Any]) -> EpisodeStep:
     if not isinstance(frame, Mapping):
         raise ValueError("episode step frame must be a JSON object")

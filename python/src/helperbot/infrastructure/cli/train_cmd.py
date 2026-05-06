@@ -1,0 +1,370 @@
+from __future__ import annotations
+
+import argparse
+import json
+import secrets
+import sys
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from helperbot.application.ports.run_recorder import RunId
+from helperbot.application.usecases.train_policy import (
+    TrainConfig,
+    TrainPolicy,
+)
+from helperbot.domain.encoding._card_id import CardId
+from helperbot.domain.encoding.schema import EncodingSchema, FeatureLayout
+from helperbot.infrastructure.adapters.disk_checkpoint_store import DiskCheckpointStore
+from helperbot.infrastructure.adapters.disk_run_recorder import DiskRunRecorder
+from helperbot.infrastructure.adapters.headless_engine import HeadlessEngineAdapter
+from helperbot.infrastructure.adapters.jsonl_metrics_sink import JsonlMetricsSink
+from helperbot.infrastructure.cli._policy_registry import available_policy_ids, build_policy
+from helperbot.infrastructure.policies._network import NetworkConfig
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from helperbot.domain.policy import Policy
+
+
+_USAGE = "helperbot train --config <path> --seed <int> [--node <bin>] [--bridge-script <path>]"
+
+
+def _default_bridge_script_path() -> Path:
+    relative = Path("node") / "src" / "bridge" / "engine-bridge.js"
+    here = Path(__file__).resolve()
+    for ancestor in here.parents:
+        candidate = ancestor / relative
+        if candidate.exists():
+            return candidate
+    return Path.cwd() / relative
+
+
+def run(argv: Sequence[str]) -> int:
+    parser = _build_parser()
+    args = parser.parse_args(argv)
+    try:
+        result = _execute(args)
+    except FileNotFoundError as exc:
+        sys.stderr.write(f"helperbot train: {exc}\n")
+        return 2
+    except ValueError as exc:
+        sys.stderr.write(f"helperbot train: {exc}\n")
+        return 2
+    sys.stdout.write(
+        f"run_id={result.run_id} checkpoint_id={result.checkpoint_id} "
+        f"final_loss={result.final_loss:.6f}\n"
+    )
+    return 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="helperbot train", usage=_USAGE)
+    parser.add_argument("--config", required=True, type=Path)
+    parser.add_argument("--seed", required=True, type=int)
+    parser.add_argument("--run-id", default=None)
+    parser.add_argument("--node", default="node")
+    parser.add_argument(
+        "--bridge-script",
+        type=Path,
+        default=_default_bridge_script_path(),
+    )
+    parser.add_argument("--data-collector", default="heuristic")
+    parser.add_argument("--checkpoint-dir", type=Path, default=None)
+    parser.add_argument("--runs-dir", type=Path, default=None)
+    parser.add_argument("--metrics-path", type=Path, default=None)
+    return parser
+
+
+def _execute(args: argparse.Namespace) -> Any:
+    config_path = Path(args.config).resolve()
+    if not config_path.exists():
+        raise FileNotFoundError(f"config not found: {config_path}")
+    config_payload = _load_config(config_path)
+
+    train_config = _build_train_config(config_payload)
+    deck_pool = _resolve_deck_pool(config_payload, config_dir=config_path.parent)
+    schema = _resolve_schema(config_payload, deck_pool=deck_pool)
+    data_collector = _resolve_data_collector(args.data_collector, seed=args.seed)
+
+    runs_dir = Path(args.runs_dir or config_payload.get("runs_dir") or "runs")
+    run_id = RunId(args.run_id) if args.run_id else _generate_run_id()
+    run_dir = runs_dir / run_id
+    checkpoint_dir = Path(
+        args.checkpoint_dir or config_payload.get("checkpoint_dir") or run_dir / "checkpoints"
+    )
+    metrics_path = Path(
+        args.metrics_path or config_payload.get("metrics_path") or run_dir / "metrics.jsonl"
+    )
+
+    engine = HeadlessEngineAdapter(
+        node_executable_path=args.node,
+        bridge_script_path=str(args.bridge_script),
+    )
+    checkpoint_store = DiskCheckpointStore(checkpoint_dir)
+    run_recorder = DiskRunRecorder(runs_dir)
+    metrics_sink = JsonlMetricsSink(metrics_path)
+
+    use_case = TrainPolicy(
+        engine=engine,
+        schema=schema,
+        data_collector=data_collector,
+        checkpoint_store=checkpoint_store,
+        run_recorder=run_recorder,
+        metrics_sink=metrics_sink,
+    )
+    return use_case.execute(
+        config=train_config,
+        seed=args.seed,
+        deck_pool=deck_pool,
+        run_id=run_id,
+        config_overrides={
+            "config_source": str(config_path),
+            "encoding_cards": list(schema.card_vocabulary),
+            "decks": [list(deck) for deck in deck_pool],
+        },
+    )
+
+
+def _generate_run_id() -> RunId:
+    timestamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    suffix = secrets.token_hex(4)
+    return RunId(f"{timestamp}-{suffix}")
+
+
+def _load_config(path: Path) -> Mapping[str, Any]:
+    raw = path.read_text(encoding="utf-8")
+    if path.suffix in {".yml", ".yaml"}:
+        return _parse_minimal_yaml(raw)
+    parsed = json.loads(raw)
+    if not isinstance(parsed, Mapping):
+        raise ValueError(f"config must be a JSON object, got {type(parsed).__name__}")
+    return parsed
+
+
+def _parse_minimal_yaml(raw: str) -> Mapping[str, Any]:
+    payload: dict[str, Any] = {}
+    stack: list[tuple[int, Any]] = [(0, payload)]
+    pending_key: tuple[int, dict[str, Any], str] | None = None
+
+    for line_no, raw_line in enumerate(raw.splitlines(), start=1):
+        line = raw_line.split("#", 1)[0]
+        if not line.strip():
+            continue
+        indent = len(line) - len(line.lstrip())
+        content = line.strip()
+
+        pending_key = _resolve_pending_key(pending_key, indent, content, stack)
+
+        while len(stack) > 1 and indent < stack[-1][0]:
+            stack.pop()
+        current = stack[-1][1]
+
+        if content.startswith("- "):
+            _append_list_item(current, content, line_no, raw_line)
+            continue
+
+        pending_key = _consume_mapping_line(
+            content,
+            current,
+            indent,
+            line_no,
+            raw_line,
+        )
+
+    if pending_key is not None:
+        _, pk_parent, pk_key = pending_key
+        pk_parent[pk_key] = None
+
+    return payload
+
+
+def _resolve_pending_key(
+    pending_key: tuple[int, dict[str, Any], str] | None,
+    indent: int,
+    content: str,
+    stack: list[tuple[int, Any]],
+) -> tuple[int, dict[str, Any], str] | None:
+    if pending_key is None:
+        return None
+    pk_indent, pk_parent, pk_key = pending_key
+    if indent > pk_indent:
+        container: Any = [] if content.startswith("- ") else {}
+        pk_parent[pk_key] = container
+        stack.append((indent, container))
+        return None
+    pk_parent[pk_key] = None
+    return None
+
+
+def _append_list_item(current: Any, content: str, line_no: int, raw_line: str) -> None:
+    if not isinstance(current, list):
+        raise ValueError(f"config line {line_no}: list item with no list parent — got {raw_line!r}")
+    current.append(_parse_scalar(content[2:].strip()))
+
+
+def _consume_mapping_line(
+    content: str,
+    current: Any,
+    indent: int,
+    line_no: int,
+    raw_line: str,
+) -> tuple[int, dict[str, Any], str] | None:
+    if ":" not in content:
+        raise ValueError(f"config line {line_no} missing ':' — got {raw_line!r}")
+    key_part, value_part = content.split(":", 1)
+    key = key_part.strip()
+    value = value_part.strip()
+    if not isinstance(current, dict):
+        raise ValueError(f"config line {line_no}: mapping key inside a list — got {raw_line!r}")
+    if value:
+        current[key] = _parse_scalar(value)
+        return None
+    return (indent, current, key)
+
+
+def _parse_scalar(value: str) -> Any:
+    if value.startswith('"') and value.endswith('"'):
+        return value[1:-1]
+    lowered = value.lower()
+    if lowered in {"true", "false"}:
+        return lowered == "true"
+    if lowered == "null":
+        return None
+    if value.startswith("[") and value.endswith("]"):
+        inner = value[1:-1].strip()
+        if not inner:
+            return []
+        return [_parse_scalar(item.strip()) for item in inner.split(",")]
+    return _parse_numeric_scalar(value)
+
+
+def _parse_numeric_scalar(value: str) -> Any:
+    try:
+        return int(value)
+    except ValueError:
+        pass
+    try:
+        return float(value)
+    except ValueError:
+        return value
+
+
+def _build_train_config(payload: Mapping[str, Any]) -> TrainConfig:
+    network_payload = payload.get("network", {})
+    if not isinstance(network_payload, Mapping):
+        raise ValueError("config 'network' must be a mapping")
+    network = NetworkConfig(
+        card_dim=int(network_payload.get("card_dim", 64)),
+        hidden_dim=int(network_payload.get("hidden_dim", 128)),
+        trunk_hidden=int(network_payload.get("trunk_hidden", 256)),
+        trunk_layers=int(network_payload.get("trunk_layers", 2)),
+        max_zone_size=int(network_payload.get("max_zone_size", 16)),
+        action_encoder_hidden=int(network_payload.get("action_encoder_hidden", 128)),
+    )
+    return TrainConfig(
+        n_self_play_games=int(payload.get("n_self_play_games", 100)),
+        train_steps=int(payload.get("train_steps", 200)),
+        batch_size=int(payload.get("batch_size", 64)),
+        learning_rate=float(payload.get("learning_rate", 1e-3)),
+        value_loss_weight=float(payload.get("value_loss_weight", 0.5)),
+        device=str(payload.get("device", "auto")),
+        network=network,
+    )
+
+
+def _resolve_deck_pool(
+    payload: Mapping[str, Any], *, config_dir: Path | None = None
+) -> Sequence[Sequence[str]]:
+    decks = payload.get("decks")
+    if not isinstance(decks, list) or not decks:
+        raise ValueError(
+            "config 'decks' must be a non-empty list of card-ID arrays or deck-file paths"
+        )
+    pool: list[tuple[str, ...]] = []
+    for entry in decks:
+        if isinstance(entry, list):
+            pool.append(tuple(str(card) for card in entry))
+        elif isinstance(entry, str):
+            pool.append(tuple(_load_deck_file(entry, config_dir=config_dir)))
+        else:
+            raise ValueError(
+                "config 'decks' entry must be a JSON array or string path, "
+                f"got {type(entry).__name__}"
+            )
+    return tuple(pool)
+
+
+def _load_deck_file(path_str: str, *, config_dir: Path | None) -> list[str]:
+    candidates: list[Path] = []
+    raw = Path(path_str)
+    if raw.is_absolute():
+        candidates.append(raw)
+    else:
+        if config_dir is not None:
+            candidates.append((config_dir / raw).resolve())
+        candidates.append((Path.cwd() / raw).resolve())
+        repo_root = _find_repo_root()
+        if repo_root is not None:
+            candidates.append((repo_root / raw).resolve())
+    for candidate in candidates:
+        if candidate.exists():
+            data = json.loads(candidate.read_text(encoding="utf-8"))
+            if not isinstance(data, list):
+                raise ValueError(f"deck file {candidate} must be a JSON array")
+            return [str(card) for card in data]
+    searched = ", ".join(str(c) for c in candidates)
+    raise FileNotFoundError(f"deck file not found: {path_str!r} (searched: {searched})")
+
+
+def _find_repo_root() -> Path | None:
+    here = Path(__file__).resolve()
+    for ancestor in here.parents:
+        if (ancestor / "node" / "src" / "bridge" / "engine-bridge.js").exists():
+            return ancestor
+    return None
+
+
+def _resolve_schema(
+    payload: Mapping[str, Any], *, deck_pool: Sequence[Sequence[str]] | None = None
+) -> EncodingSchema:
+    schema_payload = payload.get("encoding")
+    if isinstance(schema_payload, Mapping):
+        path = schema_payload.get("schema_path")
+        if isinstance(path, str) and path:
+            return EncodingSchema.from_json_string(Path(path).read_text(encoding="utf-8"))
+    cards = payload.get("encoding_cards")
+    card_dim = (
+        int(payload.get("network", {}).get("card_dim", 64))
+        if isinstance(payload.get("network"), Mapping)
+        else 64
+    )
+    if isinstance(cards, list) and cards:
+        return EncodingSchema(
+            card_vocabulary=tuple(CardId(str(c)) for c in cards),
+            card_dim=card_dim,
+            feature_layout=FeatureLayout(keys=()),
+        )
+    if deck_pool:
+        derived = sorted({card for deck in deck_pool for card in deck})
+        if derived:
+            return EncodingSchema(
+                card_vocabulary=tuple(CardId(c) for c in derived),
+                card_dim=card_dim,
+                feature_layout=FeatureLayout(keys=()),
+            )
+    raise ValueError(
+        "config must specify either 'encoding.schema_path', 'encoding_cards', or non-empty 'decks' "
+        "(so the encoding vocabulary can be derived from the deck-pool union)"
+    )
+
+
+def _resolve_data_collector(name: str, *, seed: int) -> Policy:
+    if name not in available_policy_ids():
+        raise ValueError(f"unknown data-collector policy {name!r}")
+    return build_policy(name, seed=seed)
+
+
+__all__ = ["run"]
