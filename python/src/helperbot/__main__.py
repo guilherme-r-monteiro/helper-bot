@@ -4,6 +4,7 @@ import sys
 
 from helperbot import __version__
 from helperbot.infrastructure.cli.coverage_check import run as run_coverage_check
+from helperbot.infrastructure.cli.replay_cmd import run as run_replay
 
 
 def main() -> int:
@@ -13,6 +14,8 @@ def main() -> int:
         return 0
     if args and args[0] == "coverage-check":
         return run_coverage_check(args[1:])
+    if args and args[0] == "replay":
+        return run_replay(args[1:])
     sys.stdout.write(f"helperbot {__version__}\n")
     return 0
 
