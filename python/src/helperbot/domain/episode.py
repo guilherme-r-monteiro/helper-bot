@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+import json
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from types import MappingProxyType
-from typing import NewType
+from typing import Any, NewType
 
-from .action import Action
+from .action import Action, action_from_wire, action_to_wire
 from .outcome import Outcome
 from .state import GameState
 
@@ -15,6 +16,8 @@ REWARD_WIN: Reward = Reward(1.0)
 REWARD_LOSS: Reward = Reward(-1.0)
 REWARD_DRAW: Reward = Reward(0.0)
 REWARD_ABORTED: Reward = Reward(0.0)
+
+JSONL_VERSION = 1
 
 _REWARD_BY_OUTCOME: Mapping[Outcome, Reward] = MappingProxyType(
     {
@@ -62,3 +65,60 @@ class Episode:
     @property
     def terminal_reward(self) -> Reward:
         return terminal_reward(self.outcome)
+
+    def to_jsonl_lines(self) -> Iterator[str]:
+        yield json.dumps(
+            {"v": JSONL_VERSION, "outcome": self.outcome.value},
+            sort_keys=True,
+            separators=(",", ":"),
+        )
+        for step in self.steps:
+            yield json.dumps(_step_to_wire(step), sort_keys=True, separators=(",", ":"))
+
+    @classmethod
+    def from_jsonl_lines(cls, lines: Iterable[str]) -> Episode:
+        iterator = iter(lines)
+        try:
+            header_line = next(iterator)
+        except StopIteration as exc:
+            raise ValueError("episode JSONL is empty (missing header)") from exc
+        header = json.loads(header_line)
+        if not isinstance(header, Mapping):
+            raise ValueError("episode JSONL header must be a JSON object")
+        if header.get("v") != JSONL_VERSION:
+            raise ValueError(f"unsupported episode JSONL version: {header.get('v')!r}")
+        if "outcome" not in header:
+            raise ValueError("episode JSONL header missing 'outcome'")
+        outcome = Outcome(header["outcome"])
+        steps = tuple(_step_from_wire(json.loads(line)) for line in iterator)
+        return cls(steps=steps, outcome=outcome)
+
+
+def _step_to_wire(step: EpisodeStep) -> dict[str, Any]:
+    return {
+        "state": dict(step.state.engine_view),
+        "state_hash": step.state.content_hash,
+        "mcts_visits": dict(step.mcts_visits),
+        "action": action_to_wire(step.action) if step.action is not None else None,
+        "reward": float(step.reward),
+    }
+
+
+def _step_from_wire(frame: Mapping[str, Any]) -> EpisodeStep:
+    if not isinstance(frame, Mapping):
+        raise ValueError("episode step frame must be a JSON object")
+    for required in ("state", "mcts_visits", "action", "reward"):
+        if required not in frame:
+            raise ValueError(f"episode step frame missing {required!r}")
+    state = GameState(
+        engine_view=frame["state"],
+        content_hash=frame.get("state_hash", ""),
+    )
+    raw_action = frame["action"]
+    action = action_from_wire(raw_action) if raw_action is not None else None
+    return EpisodeStep(
+        state=state,
+        mcts_visits=frame["mcts_visits"],
+        action=action,
+        reward=Reward(float(frame["reward"])),
+    )
