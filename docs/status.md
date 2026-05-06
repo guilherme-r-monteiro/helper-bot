@@ -1,26 +1,22 @@
 ---
-updated: 2026-05-06T17:00:00Z
+updated: 2026-05-06T18:00:00Z
 mode: BUILD
 phase: 6
 ---
 
 ## Current State
 
-**Mode:** BUILD (Phase 6, gating spike concluded; ready for REVIEW agent and 6-001)
-**Active task:** `docs/tasks/review/6-000-snapshot-restore-spike.md` (awaiting REVIEW agent verification)
+**Mode:** BUILD (Phase 6 gate open; 6-001 ready to start)
+**Active task:** none — next is `docs/tasks/backlog/6-001-mcts-implementation.md` (re-scoped 2026-05-06 with replay-aware expand contract)
 **Phase:** 6 of 11 — MCTS + AlphaZero
 **PRD status:** Approved (REQ-021 added 2026-05-06)
 **Architecture status:** Approved (Search-Time Game Model section + REQ-021 row added 2026-05-06)
-**Branch tip:** `feat/phase-6-search-time-game-model` — 6-000 implementation pending commit
+**Branch tip:** `feat/phase-6-search-time-game-model` at `bd12d8f` (`feat(bridge): snapshot/restore RPC closes Phase 6 gate (6-000)`).
 
 ## Resume Here
 
-1. Run REVIEW for 6-000 by spawning the parallel REVIEW agent (per Parallel REVIEW Agent Protocol). Verification commands defined in `docs/tasks/review/6-000-snapshot-restore-spike.md`:
-   - `cd python && uv run pytest tests/integration/infrastructure/adapters/test_snapshot_restore.py -v -m slow` (expect: 3 passed)
-   - `cd python && uv run pytest tests/integration/infrastructure/adapters/test_snapshot_restore.py::test_thirty_turn_round_trip -v -m slow --count=10` (expect: 10/10 pass — `--count` flag not installed; iterate via shell loop)
-2. On PASS, move 6-000 to `docs/tasks/completed/` and commit on `feat/phase-6-search-time-game-model`.
-3. Re-scope 6-001 (PUCT MCTS impl) to consume the new `snapshot/restore` RPC and to amortize action-replay cost (tree reuse, root-only snapshots, NN-heavy / sim-light tuning, batched evaluations). Notes section of 6-000 enumerates the priority order.
-4. Phase 6 chain after 6-000: 6-001 → 6-002 (perfect-info self-play) → 6-003 → 6-004 (AlphaZero loss) → 6-005 (eval-gated promotion) → 6-006 (continuous interleaved loop) → 6-007 (1-hour stability run) → 6-008 (HUMAN CHECKPOINT). 6-009 (determinization sampler) lands separately for the play-time variant.
+1. Read `docs/tasks/backlog/6-001-mcts-implementation.md` (re-scoped to consume the action-replay snapshot/restore RPC; the amortization strategy "tree-reuse-with-cached-snapshots" is binding and pinned by `test_expand_amortization.py`'s ≤ 2N restore-call budget). Move to `active/` and execute.
+2. Phase 6 chain after 6-001: 6-002 (perfect-info self-play; also re-scoped 2026-05-06 to consume the RPC and inherit 6-001's amortization) → 6-003 → 6-004 (AlphaZero loss) → 6-005 (eval-gated promotion) → 6-006 (continuous interleaved loop) → 6-007 (1-hour stability run) → 6-008 (HUMAN CHECKPOINT). 6-009 (determinization sampler) lands separately for the play-time variant.
 
 ## Phase 6 Spike Outcome (6-000)
 
