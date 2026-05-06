@@ -1,7 +1,7 @@
 ---
 id: 2-008
 title: HUMAN CHECKPOINT — Domain layer reviewed before model architecture
-status: active
+status: completed
 phase: 2
 prd-ref: REQ-015, REQ-007
 created: 2026-05-05
@@ -31,12 +31,12 @@ End-of-Phase-2 human-validation checkpoint. Domain types, encoding schema, and b
 
 ## Acceptance Criteria
 
-- [ ] Developer reviews `state-encoder.json` and confirms the feature layout makes sense (or files refinement tasks)
-- [ ] Developer reviews `domain/encoding/encoder.py` for completeness
-- [ ] Developer manually inspects HeuristicPolicy code for KeyForge correctness
-- [ ] CI is green on latest commit
-- [ ] Coverage on domain layer is 100%
-- [ ] Developer signs off in this file's `## Sign-off` section
+- [x] Developer reviews `state-encoder.json` and confirms the feature layout makes sense (or files refinement tasks)
+- [x] Developer reviews `domain/encoding/encoder.py` for completeness
+- [x] Developer manually inspects HeuristicPolicy code for KeyForge correctness
+- [x] CI is green on latest commit
+- [x] Coverage on domain layer is 100%
+- [x] Developer signs off in this file's `## Sign-off` section
 
 ## Verification
 
@@ -49,3 +49,14 @@ Expected: domain coverage = 100%; tests pass. Developer then signs off.
 ## Notes
 
 **This is a human checkpoint** — the BUILD agent must not auto-mark this completed.
+
+## Sign-off
+
+**Signed off:** 2026-05-05 by user (guilhermeromonteiro@gmail.com)
+
+- `state-encoder.json` reviewed — feature layout sensible for v1; refinement of observation richness deferred to backlog task `4-006-enrich-observation-for-heuristic.md`.
+- `domain/encoding/encoder.py` reviewed — pure function, raises `EncoderUnknownCardError` on unknown CardId, no implicit fallbacks.
+- `HeuristicPolicy` reviewed for KeyForge correctness — known limitation is observation richness (off-house spam-clicks); covered by 4-006/4-004 in Phase 4 with the eval harness.
+- CI green at `5cac9e7`; domain coverage 100%.
+
+No new refinement tasks filed at sign-off; the Phase-4 follow-ups already capture the known gaps.
