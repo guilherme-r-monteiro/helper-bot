@@ -1,7 +1,7 @@
 ---
 id: 2-007
 title: REQ-007 acceptance — card-coverage check command
-status: active
+status: review
 phase: 2
 prd-ref: REQ-007
 created: 2026-05-05
@@ -24,7 +24,7 @@ Ship `helperbot coverage-check` — a CLI subcommand that enumerates every CardI
 
 - `python/src/helperbot/infrastructure/cli/coverage_check.py` — argparse subcommand `coverage-check` taking `--schema-path` and `--packs-dir`; pure helper `find_uncovered_cards(schema_path, packs_dir) -> list[CardId]`; `run(argv)` returning the exit code; module is also runnable as `python -m helperbot.infrastructure.cli.coverage_check` for debugging
 - `python/src/helperbot/__main__.py` — dispatch the `coverage-check` subcommand to `helperbot.infrastructure.cli.coverage_check.run`
-- `python/tests/integration/infrastructure/test_coverage_check.py` — green path (freshly built schema covers every card), red path (drop one card from a copy of the schema, expect exit 1 with the missing CardId named on stdout), `find_uncovered_cards` returns a sorted unique list, and `FileNotFoundError` when `--packs-dir` does not exist
+- `python/tests/integration/infrastructure/test_coverage_check.py` — green path (freshly built schema covers every card), red path (drop one card from a copy of the schema, expect exit 1 with the missing CardId named on stdout), `find_uncovered_cards` returns a sorted unique list, `FileNotFoundError` when `--packs-dir` does not exist, and `collect_pack_card_ids` skips malformed entries (missing / non-string / empty `id`)
 
 ### Depends on
 
@@ -45,7 +45,7 @@ Ship `helperbot coverage-check` — a CLI subcommand that enumerates every CardI
 cd python && uv run pytest tests/integration/infrastructure/test_coverage_check.py -v
 ```
 
-Expected: 4 tests pass.
+Expected: 5 tests pass.
 
 ```bash
 cd python && uv run python -m helperbot.scripts.build_state_encoder --out /tmp/__state-encoder.json && uv run helperbot coverage-check --schema-path /tmp/__state-encoder.json --packs-dir ../keyteki/keyteki-json-data/packs
@@ -65,36 +65,8 @@ The original task spec assumed a Typer-based `helperbot_cli.py` created by a 0-0
 
 The pack loader (`collect_pack_card_ids`) is intentionally inlined in `coverage_check.py` rather than imported from `helperbot.scripts.build_state_encoder` — `helperbot.scripts` is not part of the hexagonal layer contract, and infrastructure-layer file I/O belongs in the infrastructure module that consumes it.
 
-## Review Failure
+## Resolved Review Failure (2026-05-05)
 
-Reviewed 2026-05-05. Verification commands #1 and #2 passed. Verification command #3 (full non-slow suite) passed (170 passed, 99.86% project-wide coverage), BUT acceptance criterion #5 ("100% line and branch coverage on `helperbot.infrastructure.cli.coverage_check`") FAILED. The per-file report shows the module at 98% with one uncovered branch.
+First REVIEW pass: AC #5 failed at 98% coverage on `coverage_check.py` — branch `21->19` (`if isinstance(card_id, str) and card_id:` False) was never exercised because no test fed the loader a pack with malformed `id` entries.
 
-### Failing acceptance criterion
-
-- AC #5: `helperbot.infrastructure.cli.coverage_check` is at 100% line and branch coverage.
-
-### Failing command output (head)
-
-```
-$ cd python && uv run pytest -m "not slow"
-...
-Name                                                        Stmts   Miss Branch BrPart  Cover   Missing
--------------------------------------------------------------------------------------------------------
-src/helperbot/infrastructure/cli/coverage_check.py             47      0     18      1    98%   21->19
-```
-
-### Failing command output (tail)
-
-```
-TOTAL                                                         523      0    192      1    99%
-Required test coverage of 80% reached. Total coverage: 99.86%
-====================== 170 passed, 2 deselected in 8.54s =======================
-```
-
-### Root cause
-
-The missed branch `21->19` is the false-branch of `if isinstance(card_id, str) and card_id:` inside `collect_pack_card_ids` (line 21 in `coverage_check.py`). No test exercises a pack JSON whose `cards[].id` is missing, non-string, or empty, so the loop never skips an entry and the branch back to the `for` header is never taken.
-
-### Fix direction
-
-Add a unit/integration test against `collect_pack_card_ids` that points it at a temp packs dir containing a pack whose `cards` list includes at least one entry with a missing/non-string/empty `id` (e.g. `{"id": null}` or `{"id": ""}` or `{}`). After the test, the branch `21->19` should be hit and the per-file coverage should rise to 100%.
+Resolution: added `test_collect_pack_card_ids_skips_malformed_entries` exercising a synthetic pack with `id=""`, `id=None`, missing-`id`, and `id=42` entries — confirms only valid string ids survive. Per-file coverage now 100% lines + 100% branches. Project-wide coverage rose to 100% on tracked modules.

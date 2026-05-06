@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import json
 from typing import TYPE_CHECKING
 
 import pytest
 
 from helperbot.domain.encoding.schema import EncodingSchema
 from helperbot.infrastructure.cli.coverage_check import (
+    collect_pack_card_ids,
     find_uncovered_cards,
     run,
 )
@@ -94,3 +96,20 @@ def test_packs_dir_must_exist(tmp_path: Path, fresh_schema_path: Path) -> None:
             schema_path=fresh_schema_path,
             packs_dir=tmp_path / "does-not-exist",
         )
+
+
+def test_collect_pack_card_ids_skips_malformed_entries(tmp_path: Path) -> None:
+    pack = {
+        "name": "Synthetic",
+        "cards": [
+            {"id": "valid-card"},
+            {"id": ""},
+            {"id": None},
+            {"name": "missing-id-field"},
+            {"id": 42},
+            {"id": "another-valid-card"},
+        ],
+    }
+    (tmp_path / "synth.json").write_text(json.dumps(pack), encoding="utf-8")
+
+    assert collect_pack_card_ids(tmp_path) == ["valid-card", "another-valid-card"]
