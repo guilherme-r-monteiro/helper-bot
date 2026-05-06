@@ -41,9 +41,11 @@ Application-layer use case that runs N games between two named policies and prod
 ## Verification
 
 ```bash
-cd python && uv run pytest tests/unit/application/test_evaluate_bot.py -v
+cd python && uv run pytest tests/unit/application/test_evaluate_bot.py tests/unit/domain/test_evaluation.py tests/unit/domain/test_statistics.py -v --no-cov
+cd python && uv run pytest -m "not slow"
+cd python && uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run lint-imports
 ```
 
-Expected: tests pass.
+Expected: all four invocations return exit code 0. The full-suite pytest covers the project-wide `--cov-fail-under=80` gate; the targeted run is the per-file smoke check.
 
 ## Notes
