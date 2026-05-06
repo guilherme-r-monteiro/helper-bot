@@ -39,10 +39,13 @@ Run the formal REQ-005 acceptance evaluation: HeuristicPolicy vs RandomPolicy ov
 ## Verification
 
 ```bash
-cd python && uv run pytest tests/integration/infrastructure/test_req_005_acceptance.py -v -m slow
+cd python && uv run pytest tests/integration/infrastructure/test_req_005_acceptance.py -v -m slow --no-cov
+cd python && uv run pytest -m "not slow"
+cd python && uv run ruff check . && uv run ruff format --check . && uv run mypy && uv run lint-imports
+test -f ./evaluations/req-005-heuristic-vs-random/report.md && test -f ./evaluations/req-005-heuristic-vs-random/report.json
 ```
 
-Expected: passes; report files exist.
+Expected: all four invocations return exit code 0. The slow test runs the 200-game heuristic-vs-random evaluation and asserts `win_rate_a >= 0.95` AND `ci_95.lower >= 0.90`; the second gates project-wide coverage; the third enforces lint/format/types/layer rules; the last confirms the canonical acceptance evidence files are present and committed.
 
 ## Notes
 
