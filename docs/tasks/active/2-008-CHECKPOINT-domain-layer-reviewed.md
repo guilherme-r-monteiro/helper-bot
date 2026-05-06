@@ -1,7 +1,7 @@
 ---
 id: 2-008
 title: HUMAN CHECKPOINT — Domain layer reviewed before model architecture
-status: backlog
+status: active
 phase: 2
 prd-ref: REQ-015, REQ-007
 created: 2026-05-05
