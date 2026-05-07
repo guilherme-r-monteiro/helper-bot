@@ -1,0 +1,71 @@
+{
+  "games_completed": 6,
+  "mcts_wins": 3,
+  "raw_wins": 1,
+  "draws": 2,
+  "aborted": 0,
+  "per_game": [
+    {
+      "game": 0,
+      "seed": 1009,
+      "mcts_first": true,
+      "winner": "player2",
+      "outcome": "raw",
+      "steps": 528,
+      "elapsed_sec": 29.07,
+      "aborted": null
+    },
+    {
+      "game": 1,
+      "seed": 1010,
+      "mcts_first": false,
+      "winner": "player2",
+      "outcome": "mcts",
+      "steps": 657,
+      "elapsed_sec": 132.95,
+      "aborted": null
+    },
+    {
+      "game": 2,
+      "seed": 1011,
+      "mcts_first": true,
+      "winner": null,
+      "outcome": "draw",
+      "steps": 1500,
+      "elapsed_sec": 255.91,
+      "aborted": null
+    },
+    {
+      "game": 3,
+      "seed": 1012,
+      "mcts_first": false,
+      "winner": "player2",
+      "outcome": "mcts",
+      "steps": 681,
+      "elapsed_sec": 132.32,
+      "aborted": null
+    },
+    {
+      "game": 4,
+      "seed": 1013,
+      "mcts_first": true,
+      "winner": null,
+      "outcome": "draw",
+      "steps": 1500,
+      "elapsed_sec": 281.02,
+      "aborted": null
+    },
+    {
+      "game": 5,
+      "seed": 1014,
+      "mcts_first": false,
+      "winner": "player2",
+      "outcome": "mcts",
+      "steps": 851,
+      "elapsed_sec": 187.77,
+      "aborted": null
+    }
+  ],
+  "simulations": 16,
+  "c_puct": 1.5
+}
