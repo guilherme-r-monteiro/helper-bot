@@ -344,3 +344,108 @@ class TestEngineInteraction:
     ) -> None:
         with pytest.raises(ValueError, match="simulations must be non-negative"):
             MctsPolicy(network, engine=stub_engine, simulations=-1, device="cpu")
+
+
+class TestBatchSize:
+    def test_invalid_batch_size_raises(
+        self,
+        network: PolicyValueNet,
+        stub_engine: StubReplayEngine,
+    ) -> None:
+        with pytest.raises(ValueError, match="batch_size"):
+            MctsPolicy(network, engine=stub_engine, batch_size=0, device="cpu")
+
+    def test_batch_size_one_default_unchanged(
+        self,
+        policy: MctsPolicy,
+        stub_engine: StubReplayEngine,
+        schema: EncodingSchema,
+    ) -> None:
+        stub_engine.seed("game-1", schema)
+        policy.set_active_handle("game-1")
+        state = _build_state(schema)
+        actions = _build_actions(schema)
+
+        chosen, visits = policy.select_action(state, actions)
+
+        assert chosen in actions
+        assert visits is not None
+        assert sum(visits.counts.values()) == 20
+
+    def test_batched_select_action_returns_action_and_visits(
+        self,
+        network: PolicyValueNet,
+        stub_engine: StubReplayEngine,
+        schema: EncodingSchema,
+    ) -> None:
+        batched_policy = MctsPolicy(
+            network,
+            engine=stub_engine,
+            simulations=24,
+            c_puct=1.0,
+            device="cpu",
+            batch_size=8,
+        )
+        stub_engine.seed("game-1", schema)
+        batched_policy.set_active_handle("game-1")
+        state = _build_state(schema)
+        actions = _build_actions(schema)
+
+        chosen, visits = batched_policy.select_action(state, actions)
+
+        assert chosen in actions
+        assert isinstance(visits, MctsVisits)
+        assert sum(visits.counts.values()) == 24
+        assert set(visits.counts.keys()) == {0, 1, 2}
+
+    def test_batched_uses_one_root_snapshot_per_call(
+        self,
+        network: PolicyValueNet,
+        stub_engine: StubReplayEngine,
+        schema: EncodingSchema,
+    ) -> None:
+        batched_policy = MctsPolicy(
+            network,
+            engine=stub_engine,
+            simulations=16,
+            c_puct=1.0,
+            device="cpu",
+            batch_size=8,
+        )
+        stub_engine.seed("game-1", schema)
+        batched_policy.set_active_handle("game-1")
+        state = _build_state(schema)
+        actions = _build_actions(schema)
+
+        snapshots_before = stub_engine.snapshot_calls
+        batched_policy.select_action(state, actions)
+        snapshots_after = stub_engine.snapshot_calls
+
+        new_snapshots = snapshots_after - snapshots_before
+        assert new_snapshots >= 1
+        assert new_snapshots <= 1 + 16
+
+    def test_batched_preserves_two_n_restore_budget(
+        self,
+        network: PolicyValueNet,
+        stub_engine: StubReplayEngine,
+        schema: EncodingSchema,
+    ) -> None:
+        batched_policy = MctsPolicy(
+            network,
+            engine=stub_engine,
+            simulations=32,
+            c_puct=1.0,
+            device="cpu",
+            batch_size=8,
+        )
+        stub_engine.seed("game-1", schema)
+        batched_policy.set_active_handle("game-1")
+        state = _build_state(schema)
+        actions = _build_actions(schema)
+
+        restores_before = stub_engine.restore_calls
+        n = 32
+        batched_policy.select_action(state, actions, simulations=n)
+        new_restores = stub_engine.restore_calls - restores_before
+        assert new_restores <= 2 * n

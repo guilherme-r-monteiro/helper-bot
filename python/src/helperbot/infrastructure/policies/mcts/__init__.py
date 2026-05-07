@@ -8,13 +8,16 @@ from ._expand import (
 )
 from ._node import Node, materialize_root
 from ._search import (
+    BatchedEvalFn,
     PriorFn,
     ValueFn,
     run_simulations,
+    run_simulations_batched,
 )
 
 __all__ = [
     "STRATEGY",
+    "BatchedEvalFn",
     "ExpandFn",
     "IExpandEngine",
     "Node",
@@ -23,4 +26,5 @@ __all__ = [
     "make_replay_expand_fn",
     "materialize_root",
     "run_simulations",
+    "run_simulations_batched",
 ]

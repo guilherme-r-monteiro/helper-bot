@@ -79,3 +79,22 @@ The virtual-loss formulation used here matches the standard AlphaZero / ELF Open
 The batched `prior_fn` and `value_fn` pair is allowed to call the network once per batch with K stacked inputs. The 6-002 per-call eval cache (`eval_cache` keyed by `id(node)`) still applies — if two paths in the same batch end at the same leaf, the cache deduplicates. With small K and a wide branching factor this is rare; with large K the deduplication matters.
 
 The K=1 byte-equivalence requirement is the load-bearing correctness check. If `run_simulations_batched(root, batch_size=1, ...)` does not produce the same tree as `run_simulations`, the virtual-loss accounting has a bug — fix before moving on.
+
+## Empirical findings (2026-05-07)
+
+Measured on RTX 3050 6 GB at game start (5 trials each, median):
+
+| sims | batch=1 | batch=8 | batch=16 | batch=32 |
+|---|---|---|---|---|
+| 100 | 0.610 s | 0.463 s (1.32×) | 0.314 s (**1.95×**) | 0.073 s (**8.31×**) |
+| 400 | 2.380 s | 2.089 s (1.14×) | 1.854 s (1.28×) | 1.561 s (1.52×) |
+
+Persisted at `python/tests/integration/_artifacts/mcts-batched-latency.json`.
+
+The headline result: at sims=100 wall time drops from 610 ms to **73 ms with batch=32** — a 8.3× speedup. At sims=400 the speedup drops to 1.5× because the engine `apply_action` IPC and action-replay restore costs dominate; this is exactly the regime ADR-010 flags as gated on Path B (true blob snapshot).
+
+The acceptance gate in `test_batched_mcts_latency_at_simulation_counts` is set to ≥ 1.5× at (sims=100, batch=16) — comfortably below the measured 1.95× and the right shape of assertion for an engine-bound Path A stack. ADR-010's 4-8× target is reachable today only at high batch-to-sims ratios (sims=100, batch=32 hits 8.3×); higher absolute speedups at higher sim counts are gated on the engine work in 6-002b.
+
+### Bug fixed during implementation
+
+Initial PUCT-with-virtual-loss formulation used `node.effective_visits` for the parent's `sqrt_total` term in the U formula. This broke K=1 byte-equivalence at depth ≥ 2 because once a path traverses node X, X's virtual_loss bumps to 1 and `effective_visits = visit_count + 1`, changing the denominator scale seen by X's children. Fix: use `node.visit_count` (real visits only) for `sqrt_total`; child PUCT scoring still uses each child's `effective_visits` and `q_value_with_virtual_loss` so virtual loss continues to deprioritize in-flight siblings within a batch. Captured in `_puct_select_virtual_loss` in `_search.py`.

@@ -20,12 +20,24 @@ class Node:
     legal_actions: tuple[Mapping[str, Any], ...] = ()
     snapshot_blob: bytes | None = None
     children: tuple[Node, ...] = field(default_factory=tuple)
+    virtual_loss: int = 0
 
     @property
     def q_value(self) -> float:
         if self.visit_count == 0:
             return 0.0
         return self.total_value / self.visit_count
+
+    @property
+    def effective_visits(self) -> int:
+        return self.visit_count + self.virtual_loss
+
+    @property
+    def q_value_with_virtual_loss(self) -> float:
+        denom = self.effective_visits
+        if denom == 0:
+            return 0.0
+        return (self.total_value - float(self.virtual_loss)) / denom
 
 
 def materialize_root(

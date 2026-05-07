@@ -17,6 +17,7 @@ from .mcts import (
     Node,
     materialize_root,
     run_simulations,
+    run_simulations_batched,
 )
 from .mcts._expand import IExpandEngine
 
@@ -35,6 +36,7 @@ type ValueFnLike = Callable[[Node], float]
 
 _DEFAULT_SIMULATIONS = 100
 _DEFAULT_C_PUCT = 1.0
+_DEFAULT_BATCH_SIZE = 1
 
 
 class MctsPolicy:
@@ -46,6 +48,7 @@ class MctsPolicy:
         simulations: int = _DEFAULT_SIMULATIONS,
         c_puct: float = _DEFAULT_C_PUCT,
         device: torch.device | str | None = None,
+        batch_size: int = _DEFAULT_BATCH_SIZE,
     ) -> None:
         if not isinstance(network, PolicyValueNet):
             raise TypeError("network must be a PolicyValueNet")
@@ -53,6 +56,8 @@ class MctsPolicy:
             raise TypeError("engine must implement IExpandEngine (snapshot/restore/apply/close)")
         if simulations < 0:
             raise ValueError("simulations must be non-negative")
+        if batch_size < 1:
+            raise ValueError("batch_size must be at least 1")
 
         target_device = torch.device(device) if device is not None else _resolve_default_device()
         self._network = network.to(target_device)
@@ -61,6 +66,7 @@ class MctsPolicy:
         self._engine = engine
         self._default_simulations = simulations
         self._c_puct = c_puct
+        self._batch_size = batch_size
         self._active_handle: GameHandle | None = None
 
     @property
@@ -104,17 +110,28 @@ class MctsPolicy:
         eval_cache: dict[int, tuple[Sequence[float], float]] = {}
 
         expand_fn = self._make_expand_fn(state_cache)
-        prior_fn = self._make_prior_fn(state_cache, eval_cache)
-        value_fn = self._make_value_fn(state_cache, eval_cache)
 
-        visits = run_simulations(
-            root,
-            n=n_sims,
-            prior_fn=prior_fn,
-            value_fn=value_fn,
-            expand_fn=expand_fn,
-            c_puct=self._c_puct,
-        )
+        if self._batch_size <= 1:
+            prior_fn = self._make_prior_fn(state_cache, eval_cache)
+            value_fn = self._make_value_fn(state_cache, eval_cache)
+            visits = run_simulations(
+                root,
+                n=n_sims,
+                prior_fn=prior_fn,
+                value_fn=value_fn,
+                expand_fn=expand_fn,
+                c_puct=self._c_puct,
+            )
+        else:
+            batched_eval_fn = self._make_batched_eval_fn(state_cache, eval_cache)
+            visits = run_simulations_batched(
+                root,
+                n=n_sims,
+                batch_size=self._batch_size,
+                batched_eval_fn=batched_eval_fn,
+                expand_fn=expand_fn,
+                c_puct=self._c_puct,
+            )
 
         chosen_index = _argmax_visits(visits) if visits else 0
         return legal_actions[chosen_index], MctsVisits(counts=dict(visits))
@@ -213,6 +230,106 @@ class MctsPolicy:
         value = float(values[0].detach().cpu().item())
         eval_cache[key] = (priors, value)
         return eval_cache[key]
+
+    def _make_batched_eval_fn(
+        self,
+        state_cache: dict[int, Mapping[str, Any]],
+        eval_cache: dict[int, tuple[Sequence[float], float]],
+    ) -> Callable[[Sequence[Node]], Sequence[tuple[Sequence[float], float]]]:
+        def batched_eval(nodes: Sequence[Node]) -> Sequence[tuple[Sequence[float], float]]:
+            return self._evaluate_batched(nodes, state_cache, eval_cache)
+
+        return batched_eval
+
+    def _evaluate_batched(
+        self,
+        nodes: Sequence[Node],
+        state_cache: dict[int, Mapping[str, Any]],
+        eval_cache: dict[int, tuple[Sequence[float], float]],
+    ) -> list[tuple[Sequence[float], float]]:
+        results: list[tuple[Sequence[float], float] | None] = [None] * len(nodes)
+        pending_indices: list[int] = []
+        pending_zone: list[torch.Tensor] = []
+        pending_scalar: list[torch.Tensor] = []
+        pending_action_features: list[torch.Tensor] = []
+        pending_action_counts: list[int] = []
+
+        for i, node in enumerate(nodes):
+            key = id(node)
+            cached = eval_cache.get(key)
+            if cached is not None:
+                results[i] = cached
+                continue
+            engine_view = state_cache.get(key)
+            if engine_view is None:
+                raise RuntimeError("MctsPolicy: node state missing from cache")
+            observation = GameState(engine_view=dict(engine_view))
+            domain_actions = tuple(action_from_wire(dict(la)) for la in node.legal_actions)
+            if not domain_actions:
+                eval_cache[key] = ((), 0.0)
+                results[i] = ((), 0.0)
+                continue
+            encoded = encode(observation, self._network.schema)
+            zone_indices, scalars = self._network.encode_observation(
+                encoded,
+                device=self._device,
+            )
+            action_features = self._network.encode_actions(
+                domain_actions,
+                device=self._device,
+            )
+            pending_indices.append(i)
+            pending_zone.append(zone_indices)
+            pending_scalar.append(scalars)
+            pending_action_features.append(action_features)
+            pending_action_counts.append(action_features.shape[1])
+
+        if pending_indices:
+            zone_batch = torch.cat(pending_zone, dim=0)
+            scalar_batch = torch.cat(pending_scalar, dim=0)
+            max_actions = max(pending_action_counts)
+            batch_size = len(pending_indices)
+            feature_dim = pending_action_features[0].shape[2]
+            action_batch = torch.zeros(
+                (batch_size, max_actions, feature_dim),
+                dtype=pending_action_features[0].dtype,
+                device=self._device,
+            )
+            mask_batch = torch.zeros(
+                (batch_size, max_actions),
+                dtype=torch.bool,
+                device=self._device,
+            )
+            for row, (af, count) in enumerate(
+                zip(pending_action_features, pending_action_counts, strict=True),
+            ):
+                action_batch[row, :count, :] = af[0, :count, :]
+                mask_batch[row, :count] = True
+
+            with torch.no_grad():
+                logits, values = self._network(
+                    zone_batch,
+                    scalar_batch,
+                    action_batch,
+                    action_mask=mask_batch,
+                )
+
+            probs = torch.softmax(logits, dim=-1).detach().cpu()
+            values_cpu = values.detach().cpu()
+            for row, (i, count) in enumerate(
+                zip(pending_indices, pending_action_counts, strict=True),
+            ):
+                row_probs = probs[row, :count].tolist()
+                priors = tuple(float(p) for p in row_probs)
+                value = float(values_cpu[row].item())
+                key = id(nodes[i])
+                eval_cache[key] = (priors, value)
+                results[i] = (priors, value)
+
+        for i, r in enumerate(results):
+            if r is None:
+                raise RuntimeError(f"batched eval missed node index {i}")
+        return list(results)  # type: ignore[arg-type]
 
     @staticmethod
     def _terminal_value(_view: StateView, terminal: Terminal) -> float:

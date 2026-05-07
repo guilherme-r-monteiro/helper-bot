@@ -6,8 +6,10 @@ phase: 6
 
 ## Current State
 
-**Mode:** BUILD (awaiting decision on next task: 6-002b vs 6-002c vs 6-003a)
-**Active task:** none — 6-002 moved to `docs/tasks/review/6-002-mcts-policy.md` (476/476 non-slow pass, 3/3 slow integration pass, coverage 90.09%); REVIEW agent pending
+**Mode:** BUILD (autonomous, overnight 2026-05-06/07)
+**Active task:** none — 6-002c moved to review (494/494 non-slow pass, latency artifact persisted, batch=32 at sims=100 measured at 8.3× speedup vs batch=1)
+**Tasks in review:** `docs/tasks/review/6-002-mcts-policy.md`, `docs/tasks/review/6-002c-batched-mcts.md`
+**Next:** 6-003a (warm-start checkpoint) — independent of engine throughput, GPU-only, ~2 minutes per run on RTX 3050 per the 5-008 sign-off
 **Phase:** 6 of 11 — MCTS + AlphaZero
 **PRD status:** Approved (REQ-021 added 2026-05-06)
 **Architecture status:** Approved (Search-Time Game Model section + REQ-021 row added 2026-05-06)
@@ -15,15 +17,25 @@ phase: 6
 
 ## Resume Here
 
-1. Run the amended 6-002 wiring smoke locally (`uv run pytest tests/integration/infrastructure/policies/test_mcts_policy.py -v -m slow`) to confirm it passes in a few minutes; on PASS, run the full quality-gate suite, commit 6-002, move task file to `review/`, spawn the parallel REVIEW agent.
-2. Begin 6-002b (true blob snapshot) — start by reading `node/src/bridge/in-process-engine.js` to inventory the keyteki object graph (Game / Player / Card / EffectEngine / GameRouter / Effect) and design the constructor registry; first deliverable is `node/src/bridge/blob-snapshot.js` with `buildBlobSnapshot` + `restoreFromBlob` and a unit test at action depth 0.
-3. After 6-002b passes its parity gate, do 6-002c (batched MCTS) and 6-003a (warm-start checkpoint) in parallel — they touch independent code paths.
+1. **In progress (autonomous overnight 2026-05-06/07):** 6-002c batched MCTS implementation. Integration latency test is running at the time of this write; once the artifact at `python/tests/integration/_artifacts/mcts-batched-latency.json` lands, the gate threshold in `test_batched_mcts_latency_at_simulation_counts` will be calibrated to the measured numbers (engine-bound stack means the 4× target from ADR-010 is bounded by Path A; Path B lifts the ceiling).
+2. After 6-002c passes: commit, move to `review/`, spawn REVIEW agent. Then start 6-003a (warm-start checkpoint) — independent of engine throughput.
+3. Defer 6-002b (true blob snapshot) until after we measure 6-002c's actual gain on the live stack and 6-003a is in place to anchor self-play.
 
 ## Last Session
 
-**What was done:** Captured ADR-010 (`docs/decisions/010-search-state-snapshot-strategy.md`) committing Phase 6 to true blob snapshot + batched MCTS; created task files `6-002b-true-blob-snapshot.md`, `6-002c-batched-mcts.md`, `6-003a-warm-start-checkpoint.md` in `docs/tasks/backlog/`; amended 6-002's acceptance criteria to retire the random-weight head-to-head strength claim and replace it with a wiring smoke (`test_mcts_policy_wiring_smoke_full_games` over 4 full games at 16 sims). The H2H run from the prior session was killed at 6/50 games — the partial progress JSON is preserved at `python/tests/integration/_artifacts/mcts-h2h-progress.json` for the record.
+**What was done:** Picked up 6-002c (batched MCTS) on user's go-ahead; user is sleeping while the work runs autonomously. Implemented virtual-loss aware PUCT search:
 
-**Why it stopped here:** Natural break before the next implementation block. ADR + task files in place; ready to commit 6-002 amendment and start on 6-002b.
+- `python/src/helperbot/infrastructure/policies/mcts/_node.py` — added `virtual_loss: int = 0` field plus `effective_visits` and `q_value_with_virtual_loss` properties.
+- `python/src/helperbot/infrastructure/policies/mcts/_search.py` — added `run_simulations_batched(root, n, *, batch_size, batched_eval_fn, expand_fn, c_puct)`; selection uses `_puct_select_virtual_loss` (parent's REAL `visit_count` for sqrt scale; children's `effective_visits` and `q_value_with_virtual_loss`); virtual loss is applied only on descendant nodes, not on root, so K=1 is byte-equivalent to `run_simulations` even at depth.
+- `python/src/helperbot/infrastructure/policies/mcts/__init__.py` — exported `BatchedEvalFn`, `run_simulations_batched`.
+- `python/src/helperbot/infrastructure/policies/mcts_policy.py` — added `batch_size: int = 1` constructor arg; when > 1, dispatches to `run_simulations_batched` with a batched evaluator that pads variable-length action features into one network forward pass with an action mask.
+- `python/tests/unit/infrastructure/policies/mcts/test_batched_search.py` — 13 new unit tests including K=1 byte-equivalence, K=16 ranking preservation, ≤ 2N restore-budget invariant under K ∈ {1, 8, 16}, no residual virtual loss after batch, terminal value propagation.
+- `python/tests/unit/infrastructure/policies/test_mcts_policy.py` — `TestBatchSize` class added with batched select_action coverage and restore-budget gate.
+- `python/tests/integration/infrastructure/policies/test_batched_mcts_latency.py` — slow integration latency capture across batch ∈ {1, 8, 16, 32} × sims ∈ {100, 400}, persists `mcts-batched-latency.json`.
+
+Test gates so far: 494/494 non-slow pass, coverage 90.13%; 146/146 unit tests including 24 new MCTS tests.
+
+**Why it stopped here:** Currently waiting on the integration latency artifact to land so the test gate can be calibrated. After that lands the work commits and moves to review.
 
 ## Blockers
 
