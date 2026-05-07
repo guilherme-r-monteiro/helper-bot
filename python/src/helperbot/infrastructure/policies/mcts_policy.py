@@ -1,0 +1,242 @@
+from __future__ import annotations
+
+import itertools
+from collections.abc import Callable, Sequence
+from typing import TYPE_CHECKING
+
+import torch
+
+from helperbot.domain.action import action_from_wire, action_to_wire
+from helperbot.domain.encoding.encoder import encode
+from helperbot.domain.errors import IllegalActionError
+from helperbot.domain.policy import MctsVisits
+from helperbot.domain.state import GameState
+
+from ._network import PolicyValueNet
+from .mcts import (
+    Node,
+    materialize_root,
+    run_simulations,
+)
+from .mcts._expand import IExpandEngine
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+    from typing import Any
+
+    from helperbot.application.ports.game_engine import GameHandle, StateView, Terminal
+    from helperbot.domain.action import Action
+
+    from .mcts import ExpandFn
+
+type PriorFnLike = Callable[[Node], Sequence[float]]
+type ValueFnLike = Callable[[Node], float]
+
+
+_DEFAULT_SIMULATIONS = 100
+_DEFAULT_C_PUCT = 1.0
+
+
+class MctsPolicy:
+    def __init__(
+        self,
+        network: PolicyValueNet,
+        *,
+        engine: IExpandEngine,
+        simulations: int = _DEFAULT_SIMULATIONS,
+        c_puct: float = _DEFAULT_C_PUCT,
+        device: torch.device | str | None = None,
+    ) -> None:
+        if not isinstance(network, PolicyValueNet):
+            raise TypeError("network must be a PolicyValueNet")
+        if not isinstance(engine, IExpandEngine):
+            raise TypeError("engine must implement IExpandEngine (snapshot/restore/apply/close)")
+        if simulations < 0:
+            raise ValueError("simulations must be non-negative")
+
+        target_device = torch.device(device) if device is not None else _resolve_default_device()
+        self._network = network.to(target_device)
+        self._network.eval()
+        self._device = target_device
+        self._engine = engine
+        self._default_simulations = simulations
+        self._c_puct = c_puct
+        self._active_handle: GameHandle | None = None
+
+    @property
+    def device(self) -> torch.device:
+        return self._device
+
+    @property
+    def network(self) -> PolicyValueNet:
+        return self._network
+
+    def set_active_handle(self, handle: GameHandle) -> None:
+        self._active_handle = handle
+
+    def select_action(
+        self,
+        observation: GameState,
+        legal_actions: Sequence[Action],
+        *,
+        simulations: int | None = None,
+    ) -> tuple[Action, MctsVisits | None]:
+        if not legal_actions:
+            raise IllegalActionError("MctsPolicy received an empty legal_actions sequence")
+        if self._active_handle is None:
+            raise RuntimeError(
+                "MctsPolicy.set_active_handle must be called before select_action",
+            )
+
+        n_sims = simulations if simulations is not None else self._default_simulations
+
+        wire_actions = tuple(action_to_wire(a) for a in legal_actions)
+        root_blob = self._engine.snapshot(self._active_handle)
+
+        root = Node()
+        materialize_root(
+            root,
+            legal_actions=wire_actions,
+            snapshot_blob=root_blob,
+        )
+
+        state_cache: dict[int, Mapping[str, Any]] = {id(root): observation.engine_view}
+        eval_cache: dict[int, tuple[Sequence[float], float]] = {}
+
+        expand_fn = self._make_expand_fn(state_cache)
+        prior_fn = self._make_prior_fn(state_cache, eval_cache)
+        value_fn = self._make_value_fn(state_cache, eval_cache)
+
+        visits = run_simulations(
+            root,
+            n=n_sims,
+            prior_fn=prior_fn,
+            value_fn=value_fn,
+            expand_fn=expand_fn,
+            c_puct=self._c_puct,
+        )
+
+        chosen_index = _argmax_visits(visits) if visits else 0
+        return legal_actions[chosen_index], MctsVisits(counts=dict(visits))
+
+    def _make_expand_fn(
+        self,
+        state_cache: dict[int, Mapping[str, Any]],
+    ) -> ExpandFn:
+        counter = itertools.count()
+        engine = self._engine
+
+        def expand(parent: Node, child_index: int, hint_blob: bytes | None) -> None:
+            if child_index < 0 or child_index >= len(parent.children):
+                raise IndexError(f"child_index {child_index} out of range")
+            child = parent.children[child_index]
+            handle = f"mcts-search-{next(counter)}"
+
+            if hint_blob is not None:
+                view = engine.restore(hint_blob, new_handle=handle)
+                child.snapshot_blob = hint_blob
+            else:
+                if parent.snapshot_blob is None:
+                    raise RuntimeError(
+                        "MctsPolicy expand_fn requires parent.snapshot_blob "
+                        "when no hint_blob is provided",
+                    )
+                if child_index >= len(parent.legal_actions):
+                    raise IndexError(
+                        f"child_index {child_index} out of range of parent.legal_actions",
+                    )
+                engine.restore(parent.snapshot_blob, new_handle=handle)
+                action = parent.legal_actions[child_index]
+                view = engine.apply_action(handle, action)
+                child.snapshot_blob = engine.snapshot(handle)
+
+            child.legal_actions = tuple(view.legal_actions)
+            if view.terminal is not None:
+                child.is_terminal = True
+                child.terminal_value = self._terminal_value(view, view.terminal)
+            child.materialized = True
+            state_cache[id(child)] = view.state
+            self._discard_search_handle(handle)
+
+        return expand
+
+    def _make_prior_fn(
+        self,
+        state_cache: dict[int, Mapping[str, Any]],
+        eval_cache: dict[int, tuple[Sequence[float], float]],
+    ) -> PriorFnLike:
+        def prior_fn(node: Node) -> Sequence[float]:
+            return self._evaluate(node, state_cache, eval_cache)[0]
+
+        return prior_fn
+
+    def _make_value_fn(
+        self,
+        state_cache: dict[int, Mapping[str, Any]],
+        eval_cache: dict[int, tuple[Sequence[float], float]],
+    ) -> ValueFnLike:
+        def value_fn(node: Node) -> float:
+            return self._evaluate(node, state_cache, eval_cache)[1]
+
+        return value_fn
+
+    def _evaluate(
+        self,
+        node: Node,
+        state_cache: dict[int, Mapping[str, Any]],
+        eval_cache: dict[int, tuple[Sequence[float], float]],
+    ) -> tuple[Sequence[float], float]:
+        key = id(node)
+        if key in eval_cache:
+            return eval_cache[key]
+
+        engine_view = state_cache.get(key)
+        if engine_view is None:
+            raise RuntimeError("MctsPolicy: node state missing from cache")
+
+        observation = GameState(engine_view=dict(engine_view))
+        domain_actions = tuple(action_from_wire(dict(la)) for la in node.legal_actions)
+
+        if not domain_actions:
+            eval_cache[key] = ((), 0.0)
+            return eval_cache[key]
+
+        encoded = encode(observation, self._network.schema)
+        zone_indices, scalars = self._network.encode_observation(encoded, device=self._device)
+        action_features = self._network.encode_actions(domain_actions, device=self._device)
+
+        with torch.no_grad():
+            logits, values = self._network(zone_indices, scalars, action_features)
+            probs = torch.softmax(logits[0], dim=-1)
+
+        priors = tuple(float(p) for p in probs.detach().cpu().tolist())
+        value = float(values[0].detach().cpu().item())
+        eval_cache[key] = (priors, value)
+        return eval_cache[key]
+
+    @staticmethod
+    def _terminal_value(_view: StateView, terminal: Terminal) -> float:
+        return 1.0 if terminal.winner else 0.0
+
+    def _discard_search_handle(self, handle: str) -> None:
+        discard = getattr(self._engine, "discard_search_handle", None)
+        if callable(discard):
+            discard(handle)
+        else:
+            self._engine.close(handle)
+
+
+def _argmax_visits(visits: dict[int, int]) -> int:
+    best_index = -1
+    best_count = -1
+    for index, count in visits.items():
+        if count > best_count:
+            best_count = count
+            best_index = index
+    return best_index
+
+
+def _resolve_default_device() -> torch.device:
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    return torch.device("cpu")

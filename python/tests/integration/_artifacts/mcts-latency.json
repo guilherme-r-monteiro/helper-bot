@@ -1,0 +1,20 @@
+[
+  {
+    "simulations": 100,
+    "elapsed_seconds": 0.7019324259999848,
+    "visit_total": 100,
+    "device": "cuda"
+  },
+  {
+    "simulations": 400,
+    "elapsed_seconds": 2.5161146800001006,
+    "visit_total": 400,
+    "device": "cuda"
+  },
+  {
+    "simulations": 800,
+    "elapsed_seconds": 5.105499876000067,
+    "visit_total": 800,
+    "device": "cuda"
+  }
+]

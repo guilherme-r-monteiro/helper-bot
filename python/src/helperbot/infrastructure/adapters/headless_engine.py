@@ -240,6 +240,14 @@ class HeadlessEngineAdapter:
         if self._games_on_current_proc >= self._recycle_after_games:
             self._recycle()
 
+    def discard_search_handle(self, handle: GameHandle) -> None:
+        if self._closed or self._proc is None:
+            return
+        frame = {"command": "close_game", "game_id": handle}
+        if self._proc.is_alive():
+            with contextlib.suppress(RuntimeError, BrokenPipeError):
+                self._proc.write_line(emit_frame(frame).rstrip("\n"))
+
     def _persist_replay(self, handle: GameHandle) -> None:
         record = self._records.pop(handle, None)
         if record is None or self._replay_store is None:

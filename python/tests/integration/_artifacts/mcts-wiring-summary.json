@@ -1,0 +1,42 @@
+{
+  "games": 4,
+  "games_terminated": 2,
+  "games_max_action_capped": 2,
+  "simulations": 16,
+  "c_puct": 1.5,
+  "device": "cuda",
+  "per_game": [
+    {
+      "game": 0,
+      "seed": 2009,
+      "mcts_first": true,
+      "winner": "player2",
+      "steps": 760,
+      "elapsed_sec": 49.09
+    },
+    {
+      "game": 1,
+      "seed": 2010,
+      "mcts_first": false,
+      "winner": null,
+      "steps": 1500,
+      "elapsed_sec": 229.47
+    },
+    {
+      "game": 2,
+      "seed": 2011,
+      "mcts_first": true,
+      "winner": "player2",
+      "steps": 760,
+      "elapsed_sec": 48.04
+    },
+    {
+      "game": 3,
+      "seed": 2012,
+      "mcts_first": false,
+      "winner": null,
+      "steps": 1500,
+      "elapsed_sec": 238.18
+    }
+  ]
+}
