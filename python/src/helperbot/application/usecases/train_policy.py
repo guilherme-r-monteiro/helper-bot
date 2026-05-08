@@ -30,7 +30,7 @@ if TYPE_CHECKING:
     from helperbot.application.ports.metrics_sink import IMetricsSink
     from helperbot.application.ports.run_recorder import IRunRecorder
     from helperbot.domain.encoding.schema import EncodingSchema
-    from helperbot.domain.policy import Policy
+    from helperbot.domain.policy import MctsVisits, Policy
 
 
 _MAX_STEPS_PER_GAME = 5_000
@@ -71,6 +71,7 @@ class _TrainingSample:
     action_features: torch.Tensor
     chosen_action_index: int
     reward: float
+    mcts_visits: MctsVisits | None = None
 
 
 @dataclass(frozen=True)
@@ -212,6 +213,9 @@ class TrainPolicy:
         game_id: str,
     ) -> tuple[list[_TrainingSample], str | None, int]:
         view = self.engine.start_game(deck_a, deck_b, seed, game_id=game_id)
+        set_active_handle = getattr(self.data_collector, "set_active_handle", None)
+        if callable(set_active_handle):
+            set_active_handle(view.game_id)
         steps = 0
         last_state_hash = ""
         blacklisted: set[str] = set()
@@ -233,7 +237,7 @@ class TrainPolicy:
                 if not candidates:
                     break
                 legal_actions = tuple(action for _, action in candidates)
-                chosen, _ = self.data_collector.select_action(state, legal_actions)
+                chosen, visits = self.data_collector.select_action(state, legal_actions)
                 chosen_index = legal_actions.index(chosen)
 
                 encoded_observation = encode(state, self.schema)
@@ -246,6 +250,7 @@ class TrainPolicy:
                     action_features=action_features[0].detach().clone(),
                     chosen_action_index=chosen_index,
                     reward=0.0,
+                    mcts_visits=visits,
                 )
                 pending.append((sample, active_name))
 
@@ -277,6 +282,7 @@ class TrainPolicy:
                     action_features=sample.action_features,
                     chosen_action_index=sample.chosen_action_index,
                     reward=reward,
+                    mcts_visits=sample.mcts_visits,
                 )
             )
         return finalized, winner_side, steps

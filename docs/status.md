@@ -1,5 +1,5 @@
 ---
-updated: 2026-05-07T15:30:00Z
+updated: 2026-05-07T17:00:00Z
 mode: BUILD
 phase: 6
 ---
@@ -7,31 +7,31 @@ phase: 6
 ## Current State
 
 **Mode:** BUILD
-**Active task:** none — picking up 6-003 (RunSelfPlayEpisode adaptation for MCTS) next
+**Active task:** none — picking up 6-004 (AlphaZero loss: cross-entropy against MCTS visits) next
 **Tasks in review:** none
-**Recently completed (2026-05-07):** 6-002 MCTS policy, 6-002c batched MCTS, 6-003a warm-start checkpoint
+**Recently completed (2026-05-07):** 6-002 MCTS policy, 6-002c batched MCTS, 6-003 self-play visits recording, 6-003a warm-start checkpoint
 **Warm-start landed:** `runs/warm-start/v1/checkpoints/v1-final.pt` won 32/50 (64%) vs random in 50-game eval; manifest at `runs/warm-start/manifest.json` (committed)
 **Phase:** 6 of 11 — MCTS + AlphaZero
 **PRD status:** Approved (REQ-021 added 2026-05-06)
 **Architecture status:** Approved (Search-Time Game Model section + REQ-021 row added 2026-05-06)
-**Branch tip:** `feat/phase-6-search-time-game-model` (6-002 + 6-002c + 6-003a all merged on this branch; 46a4f5d is the most recent feature commit)
+**Branch tip:** `feat/phase-6-search-time-game-model`
 
 ## Resume Here
 
-1. **Next task:** 6-003 (RunSelfPlayEpisode adaptation for MCTS). Move `docs/tasks/backlog/6-003-selfplay-episode-with-mcts.md` → `docs/tasks/active/`, read its Context → Read section, then implement. With 6-003a in place, this task can use the warm-start checkpoint as the starting policy for self-play episodes.
-2. **Deferred (per ADR-010):** 6-002b (true blob snapshot) — wait for 6-003+ to reveal whether the action-replay snapshot cost remains the bottleneck once self-play episodes are in flight.
-3. **Pre-existing slow-test fix (2026-05-07):** `tests/e2e/test_reproducibility.py` was calling the post-5-008 signature of `_resolve_schema` without the `deck_pool=` kwarg; updated to derive `deck_pool` via `_resolve_deck_pool` like `train_cmd.run` does. Not yet rerun (the test is `slow` and takes ~15 min); fix is mechanical.
+1. **Next task:** 6-004 (AlphaZero loss). With 6-003 landed, every `_TrainingSample` produced by an MCTS data collector now carries `mcts_visits: MctsVisits | None`. 6-004 replaces the chosen-action cross-entropy in `_train_one_step` with a soft target (visit_count / total_visits), keeping the value loss as-is and falling back to the one-hot target when `mcts_visits is None` (so non-MCTS smoke runs still work).
+2. **Deferred (per ADR-010):** 6-002b (true blob snapshot) — wait for 6-005/6-006 to reveal whether the action-replay snapshot cost remains the bottleneck once self-play episodes are in flight.
+3. **Pre-existing slow-test fix (2026-05-07):** `tests/e2e/test_reproducibility.py` was calling the post-5-008 signature of `_resolve_schema` without the `deck_pool=` kwarg; fix committed at `fca0a3a`. Not yet rerun (the test is `slow` and takes ~15 min); fix is mechanical.
 
 ## Last Session
 
-**What was done (overnight 2026-05-06/07 → morning 2026-05-07):**
+**What was done (overnight 2026-05-06/07 → afternoon 2026-05-07):**
 
-- 6-002c (batched MCTS) finished overnight: 13 unit tests covering K=1 byte-equivalence, K=16 ranking preservation, ≤ 2N restore-budget invariant; latency artifact at `python/tests/integration/_artifacts/mcts-batched-latency.json` shows 8.5× speedup at sims=100/batch=32 and 1.54× at sims=400/batch=32. Committed as `3afdd45`.
-- 6-003a (warm-start checkpoint) ran overnight and produced `runs/warm-start/v1/checkpoints/v1-final.pt` with 32/50 wins vs random. Manifest committed; checkpoint gitignored. Committed as `46a4f5d` after fixing the `runs/` → `runs/*` gitignore pattern (so the `!runs/warm-start/` negation actually fires) and adding type/lint cleanups to the new test.
-- All three review tasks (6-002, 6-002c, 6-003a) verified and moved to `docs/tasks/completed/`. Review notes appended to each.
-- Pre-existing slow-test bug found in `tests/e2e/test_reproducibility.py` (calls `_resolve_schema(config_payload)` without `deck_pool=`); fix applied but not yet rerun.
+- 6-002c (batched MCTS) finished overnight: 13 unit tests, latency artifact, 8.5× speedup at sims=100/batch=32. Committed as `3afdd45`.
+- 6-003a (warm-start checkpoint): manifest + integration test + runner script committed as `46a4f5d`; checkpoint produced 32/50 wins vs random.
+- Three review tasks (6-002, 6-002c, 6-003a) verified and moved to `docs/tasks/completed/`; pre-existing reproducibility test fix committed as `fca0a3a`.
+- 6-003 (RunSelfPlayEpisode adaptation): `_TrainingSample.mcts_visits` field added; `_play_one_game` calls `set_active_handle` (when supported) and threads `visits` from `select_action` onto every sample. New integration test `test_selfplay_episode_with_mcts.py` covers MCTS-with-visits and Random-without-visits paths via an in-process stub engine — 2/2 pass, full non-slow suite 500 passed at 90.25% coverage.
 
-**Why it stopped here:** Three review tasks resolved + commit landed; ready to pick up 6-003 RunSelfPlayEpisode adaptation.
+**Why it stopped here:** 6-003 implementation, test, and verification complete. Ready to pick up 6-004 (AlphaZero loss).
 
 ## Blockers
 
