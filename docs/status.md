@@ -7,7 +7,7 @@ phase: 6
 ## Current State
 
 **Mode:** BUILD
-**Active task:** none — picking up 6-005 (eval-gated promotion) next, with the MCTS CLI wiring carved out of 6-004 still pending
+**Active task:** none — 6-004b (MCTS data collector CLI wiring) is now in backlog; pick that up before 6-005 since 6-005 evaluations need an MCTS-trained checkpoint
 **Tasks in review:** none
 **Recently completed (2026-05-07):** 6-002 MCTS policy, 6-002c batched MCTS, 6-003 self-play visits recording, 6-003a warm-start checkpoint, 6-004 AlphaZero loss
 **Warm-start landed:** `runs/warm-start/v1/checkpoints/v1-final.pt` won 32/50 (64%) vs random in 50-game eval; manifest at `runs/warm-start/manifest.json` (committed)
@@ -18,8 +18,8 @@ phase: 6
 
 ## Resume Here
 
-1. **MCTS CLI wiring (carve-out from 6-004):** `train.alphazero.yaml` exists but the CLI's `data_collector` resolver only knows `random/heuristic/neural`. Either fold this into 6-005 or open `6-004b-mcts-data-collector.md` so `helperbot train --config train.alphazero.yaml` can actually exercise the new loss end-to-end. Until then, the alphazero loss is exercised only by the integration test and by smoke configs (which fall back to one-hot via `_soft_target`).
-2. **Next task in backlog:** 6-005 (eval-gated promotion).
+1. **Next task:** 6-004b (MCTS data collector CLI wiring) at `docs/tasks/backlog/6-004b-mcts-data-collector.md`. Adds `data_collector: mcts` resolution so `helperbot train --config train.alphazero.yaml` actually runs MCTS-driven self-play. Implementation hint: inject a `data_collector_factory: Callable[[PolicyValueNet], Policy]` slot on `TrainPolicy` so the policy is built once the training network exists, sharing the engine adapter with the trainer.
+2. **After 6-004b:** 6-005 (eval-gated promotion) — needs an MCTS-trained checkpoint to evaluate, so 6-004b unblocks it.
 3. **Deferred (per ADR-010):** 6-002b (true blob snapshot) — wait for 6-005/6-006 to reveal whether the action-replay snapshot cost remains the bottleneck once self-play episodes are in flight.
 4. **Pre-existing slow-test fix (2026-05-07):** `tests/e2e/test_reproducibility.py` was calling the post-5-008 signature of `_resolve_schema` without the `deck_pool=` kwarg; fix committed at `fca0a3a`. Not yet rerun (the test is `slow` and takes ~15 min); fix is mechanical.
 
