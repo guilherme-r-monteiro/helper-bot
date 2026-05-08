@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import secrets
 import sys
@@ -77,6 +78,24 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--checkpoint-dir", type=Path, default=None)
     parser.add_argument("--runs-dir", type=Path, default=None)
     parser.add_argument("--metrics-path", type=Path, default=None)
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=None,
+        help="0=sequential (legacy), -1=auto (cpu/2-1), >=1=explicit count",
+    )
+    parser.add_argument(
+        "--max-wall-time-seconds",
+        type=float,
+        default=None,
+        help="continuous-mode wall-time cap (0 = unlimited)",
+    )
+    parser.add_argument(
+        "--max-total-train-steps",
+        type=int,
+        default=None,
+        help="continuous-mode train-step cap (0 = unlimited)",
+    )
     return parser
 
 
@@ -87,6 +106,16 @@ def _execute(args: argparse.Namespace) -> Any:
     config_payload = _load_config(config_path)
 
     train_config = _build_train_config(config_payload)
+    if args.workers is not None:
+        train_config = _replace_train_config(train_config, workers=args.workers)
+    if args.max_wall_time_seconds is not None:
+        train_config = _replace_train_config(
+            train_config, max_wall_time_seconds=args.max_wall_time_seconds
+        )
+    if args.max_total_train_steps is not None:
+        train_config = _replace_train_config(
+            train_config, max_total_train_steps=args.max_total_train_steps
+        )
     deck_pool = _resolve_deck_pool(config_payload, config_dir=config_path.parent)
     schema = _resolve_schema(config_payload, deck_pool=deck_pool)
 
@@ -106,6 +135,10 @@ def _execute(args: argparse.Namespace) -> Any:
         node_executable_path=args.node,
         bridge_script_path=str(args.bridge_script),
     )
+    engine_factory = build_headless_engine_factory(
+        node_executable_path=args.node,
+        bridge_script_path=str(args.bridge_script),
+    )
     checkpoint_store = DiskCheckpointStore(checkpoint_dir)
     run_recorder = DiskRunRecorder(runs_dir)
     metrics_sink = JsonlMetricsSink(metrics_path)
@@ -122,6 +155,7 @@ def _execute(args: argparse.Namespace) -> Any:
             data_collector_factory=factory,
             eval_player_factory=eval_factory,
             eval_opponent=eval_opponent,
+            engine_factory=engine_factory,
         )
     else:
         data_collector = _resolve_data_collector(collector_name, seed=args.seed)
@@ -134,6 +168,7 @@ def _execute(args: argparse.Namespace) -> Any:
             data_collector=data_collector,
             eval_player_factory=eval_factory,
             eval_opponent=eval_opponent,
+            engine_factory=engine_factory,
         )
     return use_case.execute(
         config=train_config,
@@ -146,6 +181,20 @@ def _execute(args: argparse.Namespace) -> Any:
             "decks": [list(deck) for deck in deck_pool],
         },
     )
+
+
+def build_headless_engine_factory(*, node_executable_path: str, bridge_script_path: str) -> Any:
+    return functools.partial(
+        HeadlessEngineAdapter,
+        node_executable_path=node_executable_path,
+        bridge_script_path=bridge_script_path,
+    )
+
+
+def _replace_train_config(config: TrainConfig, **kwargs: Any) -> TrainConfig:
+    from dataclasses import replace  # noqa: PLC0415
+
+    return replace(config, **kwargs)
 
 
 def _generate_run_id() -> RunId:
@@ -287,6 +336,14 @@ def _build_train_config(payload: Mapping[str, Any]) -> TrainConfig:
     eval_payload = payload.get("eval", {})
     if not isinstance(eval_payload, Mapping):
         raise ValueError("config 'eval' must be a mapping when set")
+    mcts_payload = payload.get("mcts", {})
+    if not isinstance(mcts_payload, Mapping):
+        raise ValueError("config 'mcts' must be a mapping when set")
+    workers_payload = payload.get("workers", {})
+    if isinstance(workers_payload, Mapping):
+        workers_count = int(workers_payload.get("count", 0))
+    else:
+        workers_count = int(workers_payload)
     return TrainConfig(
         n_self_play_games=int(payload.get("n_self_play_games", 100)),
         train_steps=int(payload.get("train_steps", 200)),
@@ -298,8 +355,19 @@ def _build_train_config(payload: Mapping[str, Any]) -> TrainConfig:
         eval_games=int(eval_payload.get("games", 0)),
         eval_threshold=float(eval_payload.get("threshold", 0.55)),
         eval_min_games=int(eval_payload.get("min_games", 20)),
+        eval_interval_steps=int(eval_payload.get("interval_steps", 500)),
         device=str(payload.get("device", "auto")),
         network=network,
+        workers=workers_count,
+        replay_capacity=int(payload.get("replay_capacity", 50_000)),
+        shutdown_timeout_seconds=float(payload.get("shutdown_timeout_seconds", 30.0)),
+        max_wall_time_seconds=float(payload.get("max_wall_time_seconds", 0.0)),
+        max_total_train_steps=int(payload.get("max_total_train_steps", 0)),
+        simulations=int(mcts_payload.get("simulations", 200)),
+        c_puct=float(mcts_payload.get("c_puct", 1.5)),
+        mcts_batch_size=int(mcts_payload.get("batch_size", 1)),
+        worker_max_games=int(payload.get("worker_max_games", 0)),
+        queue_max_size=int(payload.get("queue_max_size", 1024)),
     )
 
 
