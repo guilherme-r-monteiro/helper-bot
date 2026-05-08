@@ -7,9 +7,9 @@ phase: 6
 ## Current State
 
 **Mode:** BUILD
-**Active task:** none — picking up 6-006 (continuous interleaved loop) next
+**Active task:** none — picking up 6-009 (determinization sampler) next while 6-006 awaits user review of ADR-011
 **Tasks in review:** none
-**Recently completed (2026-05-07/08):** 6-002 MCTS policy, 6-002c batched MCTS, 6-003 self-play visits recording, 6-003a warm-start checkpoint, 6-004 AlphaZero loss, 6-004b MCTS data-collector CLI wiring, 6-005 eval-gated promotion
+**Recently completed (2026-05-07/08):** 6-002 MCTS policy, 6-002c batched MCTS, 6-003 self-play visits recording, 6-003a warm-start checkpoint, 6-004 AlphaZero loss, 6-004b MCTS data-collector CLI wiring, 6-005 eval-gated promotion, ADR-011 continuous-loop orchestration, 6-006a network distribution helper
 **Warm-start landed:** `runs/warm-start/v1/checkpoints/v1-final.pt` won 32/50 (64%) vs random in 50-game eval; manifest at `runs/warm-start/manifest.json` (committed)
 **Phase:** 6 of 11 — MCTS + AlphaZero
 **PRD status:** Approved (REQ-021 added 2026-05-06)
@@ -18,7 +18,9 @@ phase: 6
 
 ## Resume Here
 
-1. **Next task:** 6-006 (continuous interleaved self-play + training loop, per ADR-004). Per-step plumbing for promotion already in place (6-005 added `should_promote`, the `eval.report` channel, and the eval-factory/opponent slots on `TrainPolicy`); 6-006 needs to (a) restructure `execute()` so self-play and training interleave instead of running sequentially, (b) introduce a worker pool / process boundary so promoted checkpoints actually swap in, (c) extend the eval gate from end-of-training to "every L training steps". 6-005's `_run_eval_gate` is the right hook to call periodically.
+1. **6-006 deferred pending user review of ADR-011.** The orchestration task has a lot of design surface (process model, replay buffer, eval cadence, shutdown) that ADR-004 named but did not bottom out. ADR-011 (`docs/decisions/011-continuous-loop-orchestration.md`, written 2026-05-08) pins those concretes: spawn-based multiprocessing, default `N=cpu//2-1` workers, `multiprocessing.Queue` of episode tuples, in-memory deque on the trainer (default 50k-step capacity), eval every 500 train steps, SIGINT-with-30s-grace shutdown. **Read ADR-011 and confirm before kicking off 6-006 multiprocess work** — the implementation then follows mechanically.
+2. **6-006a landed (2026-05-08):** the network distribution helper (`_network_distribution.publish_network` + `read_current_network_path`) is in place with 8/8 unit tests; that was the safe scaffolding piece carved out of 6-006. Layer-rules contract updated to whitelist this module's torch import.
+3. **6-009 (determinization sampler) is being picked up next** — independent of 6-006, can be implemented while waiting for ADR-011 sign-off. Acceptance criterion 4 ("PlayTimeMctsPolicy beats NeuralPolicy by ≥5pp over 50 games") works even with random-init networks since MCTS adds search-driven information regardless.
 2. **MCTS end-to-end smoke landed (2026-05-07 23:09 BRT):** `helperbot train --config configs/train.alphazero.smoke.yaml --seed 0` finished cleanly. 1 self-play game produced 251 samples (251 moves × 4 sims = ~1000 bridge snapshot/restore round-trips), final_loss=3.378 with all four components emitted on `trainer.step`. The 6-004b factory wiring is therefore exercised end-to-end against the real node bridge, not just stubs. New config `python/configs/train.alphazero.smoke.yaml` is the canonical "does the wiring still work" test.
 3. **Deferred (per ADR-010):** 6-002b (true blob snapshot) — wait for 6-005/6-006 to reveal whether the action-replay snapshot cost remains the bottleneck once self-play episodes are in flight.
 4. **Pre-existing slow-test fix (2026-05-07):** `tests/e2e/test_reproducibility.py` was calling the post-5-008 signature of `_resolve_schema` without the `deck_pool=` kwarg; fix committed at `fca0a3a`. Not yet rerun (the test is `slow` and takes ~15 min); fix is mechanical.

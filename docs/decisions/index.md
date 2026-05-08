@@ -12,3 +12,4 @@
 | [008](008-reproducibility-tolerance.md) | REQ-008 reproducibility tolerance band (≤ 2pp win-rate delta over 200 games) | Accepted | 2026-05-06 |
 | [009](009-search-time-game-model.md) | Search-time game model — perfect-info self-play, determinized play-time, strength as a runtime knob | Accepted | 2026-05-06 |
 | [010](010-search-state-snapshot-strategy.md) | Search-state snapshot strategy revisited — true blob snapshot + batched MCTS | Accepted | 2026-05-06 |
+| [011](011-continuous-loop-orchestration.md) | Continuous interleaved loop — orchestration concretes (process model, replay buffer, eval cadence, shutdown) | Accepted | 2026-05-08 |
