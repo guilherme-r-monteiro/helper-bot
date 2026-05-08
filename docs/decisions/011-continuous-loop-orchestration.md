@@ -130,6 +130,29 @@ This ADR pins down those concretes so 6-006 implementation can proceed mechanica
 - Trainer steps/sec measured during steady state ≥ 5 (sanity floor; will be higher with 3 workers).
 - Worker bridge subprocess RSS does not grow more than 50% over the run.
 
+## Amendment 2026-05-08 — queue carries encoded samples, not raw `EpisodeStep`
+
+§3 originally said "Workers push completed episodes onto a shared Queue as `tuple[EpisodeStep, ...]`". While implementing the worker entry point (6-006b), it became clear that `EpisodeStep` alone is **not sufficient** for the trainer to encode samples for `_train_one_step`:
+
+- `EpisodeStep.state` carries the engine view but NOT the per-step `legal_actions` sequence.
+- `_train_one_step` requires `action_features = net.encode_actions(legal_actions)` for cross-entropy across actions.
+- Reconstructing `legal_actions` after the game closes would require replaying the engine — defeats the purpose of in-process encoding.
+- `EpisodeStep.mcts_visits` is keyed by `_action_key(wire)` strings (canonical order), but the ordering of `legal_actions` at decision time is what the trainer's index-based loss needs. The two are reconcilable but not at zero cost.
+
+**Amended decision:** workers push **encoded `TrainingSample` tuples** on the queue, not raw `EpisodeStep`. The encoding (zone_indices, scalars, action_features, chosen_action_index, mcts_visits) happens **inside the worker process** while `legal_actions` is still in scope. The trainer dequeues pre-encoded samples directly into its replay deque. Concretely:
+
+- Worker still produces `EpisodeStep` for the persisted replay (debugging / 6-007 audit / `replay_cmd` consumers).
+- Worker ALSO produces a parallel `tuple[TrainingSample, ...]` keyed on the same step indices.
+- Both go onto the queue together, e.g. as `WorkerProductionRecord(steps, samples, winner_side, n_steps)`.
+- Trainer pulls samples directly into its `deque[TrainingSample]`. The `EpisodeStep` tuple is consumed by the metrics emitter (for `worker.episode_completed`) and optionally written to a per-run replay JSONL.
+
+Implementation impact:
+- 6-006b's `WorkerEpisode` shape is missing the encoded-samples field; it must be extended in 6-006c (or as an addendum 6-006b' patch).
+- `_TrainingSample` (currently private in `train_policy.py`) needs to be promoted to a public type so workers can import it. Suggest renaming to `TrainingSample` and exporting from `helperbot.application.usecases.train_policy`.
+- The cost of encoding moves from "trainer thread does 1× per train step" to "worker process does 1× per move" — a **net win** because workers are CPU-idle during MCTS evaluation periods anyway.
+
+Replay buffer in §3 stays in-memory (deque of `TrainingSample`); this amendment only changes what flows onto the queue.
+
 ## Review Date
 
 Revisit if (a) the 6-007 1-hour run reveals memory pressure or queue-saturation issues, (b) we move to multi-machine training, (c) the disk-backed replay buffer becomes necessary for crash resilience.
