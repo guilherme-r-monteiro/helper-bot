@@ -53,6 +53,11 @@ class TrainConfig:
     device: str = "auto"
     metric_channel_step: str = "trainer.step"
     metric_channel_episode: str = "worker.episode_completed"
+    metric_channel_eval: str = "eval.report"
+    eval_games: int = 0
+    eval_threshold: float = 0.55
+    eval_min_games: int = 20
+    eval_seed_offset: int = 7919
 
     def __post_init__(self) -> None:
         for name, value in (
@@ -71,6 +76,14 @@ class TrainConfig:
         ):
             if weight < 0:
                 raise ValueError(f"{name} must be >= 0, got {weight!r}")
+        if self.eval_games < 0:
+            raise ValueError(f"eval_games must be >= 0, got {self.eval_games!r}")
+        if not 0.0 < self.eval_threshold <= 1.0:
+            raise ValueError(
+                f"eval_threshold must be in (0, 1], got {self.eval_threshold!r}",
+            )
+        if self.eval_min_games < 1:
+            raise ValueError(f"eval_min_games must be >= 1, got {self.eval_min_games!r}")
         if self.device not in {"auto", "cpu", "cuda"}:
             raise ValueError(f"device must be one of 'auto'/'cpu'/'cuda', got {self.device!r}")
 
@@ -104,12 +117,19 @@ class TrainPolicy:
     metrics_sink: IMetricsSink
     data_collector: Policy | None = None
     data_collector_factory: DataCollectorFactory | None = None
+    eval_player_factory: DataCollectorFactory | None = None
+    eval_opponent: Policy | None = None
 
     def __post_init__(self) -> None:
         if (self.data_collector is None) == (self.data_collector_factory is None):
             raise ValueError(
                 "TrainPolicy requires exactly one of data_collector or "
                 "data_collector_factory to be set",
+            )
+        if (self.eval_player_factory is None) != (self.eval_opponent is None):
+            raise ValueError(
+                "TrainPolicy.eval_player_factory and eval_opponent must be set "
+                "together (or neither)",
             )
 
     def execute(
@@ -202,6 +222,12 @@ class TrainPolicy:
             )
 
         net.eval()
+        promotion_summary = self._run_eval_gate(
+            net=net,
+            config=config,
+            seed=seed,
+            deck_pool=deck_pool,
+        )
         checkpoint = Checkpoint(
             step=config.train_steps,
             model_state_dict={
@@ -215,14 +241,17 @@ class TrainPolicy:
         checkpoint_id = CheckpointId(f"{actual_run_id}-final")
         self.checkpoint_store.save(checkpoint, checkpoint_id=checkpoint_id)
 
+        extra: dict[str, object] = {
+            "n_self_play_games": config.n_self_play_games,
+            "samples_collected": len(samples),
+            "checkpoint_id": str(checkpoint_id),
+        }
+        if promotion_summary is not None:
+            extra["eval"] = promotion_summary
         summary = RunSummary(
             total_steps=config.train_steps,
             final_eval={"final_loss": final_loss},
-            extra={
-                "n_self_play_games": config.n_self_play_games,
-                "samples_collected": len(samples),
-                "checkpoint_id": str(checkpoint_id),
-            },
+            extra=extra,
         )
         self.run_recorder.finalize(actual_run_id, summary)
         self.metrics_sink.close()
@@ -246,6 +275,52 @@ class TrainPolicy:
                 "was called without a resolved collector",
             )
         return self.data_collector
+
+    def _run_eval_gate(
+        self,
+        *,
+        net: PolicyValueNet,
+        config: TrainConfig,
+        seed: int,
+        deck_pool: Sequence[Sequence[str]],
+    ) -> Mapping[str, object] | None:
+        if config.eval_games <= 0 or self.eval_player_factory is None or self.eval_opponent is None:
+            return None
+        from helperbot.application.usecases._promotion import should_promote  # noqa: PLC0415
+        from helperbot.application.usecases.evaluate_bot import EvaluateBot  # noqa: PLC0415
+
+        challenger = self.eval_player_factory(net)
+        evaluator = EvaluateBot(engine=self.engine)
+        report = evaluator.execute(
+            player_a=challenger,
+            player_b=self.eval_opponent,
+            n_games=config.eval_games,
+            deck_pool=deck_pool,
+            seed=seed + config.eval_seed_offset,
+        )
+        decision = should_promote(
+            report,
+            threshold=config.eval_threshold,
+            min_games=config.eval_min_games,
+        )
+        fields: dict[str, object] = {
+            "promoted": decision.promoted,
+            "win_rate_a": decision.win_rate,
+            "games": decision.games,
+            "threshold": decision.threshold,
+            "wins_a": report.wins_a,
+            "wins_b": report.wins_b,
+            "draws": report.draws,
+            "reason": decision.reason,
+        }
+        self.metrics_sink.emit(
+            MetricEvent(
+                channel=config.metric_channel_eval,
+                step=config.train_steps,
+                fields=fields,
+            )
+        )
+        return fields
 
     def _play_one_game(
         self,

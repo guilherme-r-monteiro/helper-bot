@@ -111,6 +111,7 @@ def _execute(args: argparse.Namespace) -> Any:
     metrics_sink = JsonlMetricsSink(metrics_path)
 
     factory = _resolve_data_collector_factory(collector_name, config_payload, engine=engine)
+    eval_factory, eval_opponent = _resolve_eval_setup(config_payload, seed=args.seed)
     if factory is not None:
         use_case = TrainPolicy(
             engine=engine,
@@ -119,6 +120,8 @@ def _execute(args: argparse.Namespace) -> Any:
             run_recorder=run_recorder,
             metrics_sink=metrics_sink,
             data_collector_factory=factory,
+            eval_player_factory=eval_factory,
+            eval_opponent=eval_opponent,
         )
     else:
         data_collector = _resolve_data_collector(collector_name, seed=args.seed)
@@ -129,6 +132,8 @@ def _execute(args: argparse.Namespace) -> Any:
             run_recorder=run_recorder,
             metrics_sink=metrics_sink,
             data_collector=data_collector,
+            eval_player_factory=eval_factory,
+            eval_opponent=eval_opponent,
         )
     return use_case.execute(
         config=train_config,
@@ -279,6 +284,9 @@ def _build_train_config(payload: Mapping[str, Any]) -> TrainConfig:
         max_zone_size=int(network_payload.get("max_zone_size", 16)),
         action_encoder_hidden=int(network_payload.get("action_encoder_hidden", 128)),
     )
+    eval_payload = payload.get("eval", {})
+    if not isinstance(eval_payload, Mapping):
+        raise ValueError("config 'eval' must be a mapping when set")
     return TrainConfig(
         n_self_play_games=int(payload.get("n_self_play_games", 100)),
         train_steps=int(payload.get("train_steps", 200)),
@@ -287,6 +295,9 @@ def _build_train_config(payload: Mapping[str, Any]) -> TrainConfig:
         policy_loss_weight=float(payload.get("policy_loss_weight", 1.0)),
         value_loss_weight=float(payload.get("value_loss_weight", 1.0)),
         l2_loss_weight=float(payload.get("l2_loss_weight", 1e-4)),
+        eval_games=int(eval_payload.get("games", 0)),
+        eval_threshold=float(eval_payload.get("threshold", 0.55)),
+        eval_min_games=int(eval_payload.get("min_games", 20)),
         device=str(payload.get("device", "auto")),
         network=network,
     )
@@ -382,6 +393,26 @@ def _resolve_data_collector(name: str, *, seed: int) -> Policy:
     if name not in available_policy_ids():
         raise ValueError(f"unknown data-collector policy {name!r}")
     return build_policy(name, seed=seed)
+
+
+def _resolve_eval_setup(
+    payload: Mapping[str, Any], *, seed: int
+) -> tuple[DataCollectorFactory | None, Policy | None]:
+    eval_payload = payload.get("eval", {})
+    if not isinstance(eval_payload, Mapping):
+        return None, None
+    if int(eval_payload.get("games", 0)) <= 0:
+        return None, None
+    opponent_name = str(eval_payload.get("opponent", "heuristic"))
+    opponent = _resolve_data_collector(opponent_name, seed=seed)
+
+    def factory(net: PolicyValueNet) -> Policy:
+        from helperbot.infrastructure.policies.neural_policy import NeuralPolicy  # noqa: PLC0415
+
+        net_device = next(net.parameters()).device
+        return NeuralPolicy(net, device=net_device)
+
+    return factory, opponent
 
 
 def _resolve_data_collector_factory(

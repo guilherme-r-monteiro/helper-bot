@@ -365,3 +365,66 @@ class TestSeedEverything:
         seed_everything(11)
         b = torch.randn(4)
         assert torch.equal(a, b)
+
+
+class TestEvalGate:
+    def test_eval_skipped_when_factory_is_none(
+        self, schema: EncodingSchema, smoke_config: TrainConfig
+    ) -> None:
+        engine = _StubEngine(schema=schema)
+        metrics_sink = _RecordingMetricsSink()
+        use_case = TrainPolicy(
+            engine=engine,
+            schema=schema,
+            data_collector=_AlwaysFirstActionPolicy(),
+            checkpoint_store=_RecordingCheckpointStore(),
+            run_recorder=_RecordingRunRecorder(),
+            metrics_sink=metrics_sink,
+        )
+        result = use_case.execute(config=smoke_config, seed=0, deck_pool=(_DECK_A, _DECK_B))
+        assert "eval" not in result.summary.extra
+        assert not any(e.channel == "eval.report" for e in metrics_sink.events)
+
+    def test_eval_runs_and_emits_when_configured(self, schema: EncodingSchema) -> None:
+        engine = _StubEngine(schema=schema)
+        metrics_sink = _RecordingMetricsSink()
+        config = TrainConfig(
+            n_self_play_games=2,
+            train_steps=2,
+            batch_size=2,
+            learning_rate=1e-3,
+            network=NetworkConfig(card_dim=16, hidden_dim=24, trunk_hidden=24, trunk_layers=1),
+            eval_games=4,
+            eval_threshold=0.55,
+            eval_min_games=2,
+        )
+        use_case = TrainPolicy(
+            engine=engine,
+            schema=schema,
+            data_collector=_AlwaysFirstActionPolicy(),
+            checkpoint_store=_RecordingCheckpointStore(),
+            run_recorder=_RecordingRunRecorder(),
+            metrics_sink=metrics_sink,
+            eval_player_factory=lambda _net: _AlwaysFirstActionPolicy(),
+            eval_opponent=_AlwaysFirstActionPolicy(),
+        )
+        result = use_case.execute(config=config, seed=0, deck_pool=(_DECK_A, _DECK_B))
+        assert "eval" in result.summary.extra
+        eval_events = [e for e in metrics_sink.events if e.channel == "eval.report"]
+        assert len(eval_events) == 1
+        fields = eval_events[0].fields
+        assert "promoted" in fields
+        assert "win_rate_a" in fields
+        assert fields["games"] == 4
+
+    def test_eval_factory_and_opponent_must_be_set_together(self, schema: EncodingSchema) -> None:
+        with pytest.raises(ValueError, match="eval_player_factory"):
+            TrainPolicy(
+                engine=_StubEngine(schema=schema),
+                schema=schema,
+                data_collector=_AlwaysFirstActionPolicy(),
+                checkpoint_store=_RecordingCheckpointStore(),
+                run_recorder=_RecordingRunRecorder(),
+                metrics_sink=_RecordingMetricsSink(),
+                eval_player_factory=lambda _net: _AlwaysFirstActionPolicy(),
+            )

@@ -1,0 +1,28 @@
+n_self_play_games: 1
+train_steps: 1
+batch_size: 1
+learning_rate: 0.0005
+policy_loss_weight: 1.0
+value_loss_weight: 1.0
+l2_loss_weight: 0.0001
+device: auto
+
+data_collector: mcts
+mcts:
+  simulations: 4
+  c_puct: 1.5
+  batch_size: 1
+
+network:
+  card_dim: 24
+  hidden_dim: 64
+  trunk_hidden: 96
+  trunk_layers: 2
+  max_zone_size: 12
+  action_encoder_hidden: 64
+
+decks:
+  - node/test/e2e/_fixtures/deck-a.json
+  - node/test/e2e/_fixtures/deck-b.json
+
+runs_dir: runs/alphazero-smoke

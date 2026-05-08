@@ -1,5 +1,5 @@
 ---
-updated: 2026-05-07T19:00:00Z
+updated: 2026-05-08T02:30:00Z
 mode: BUILD
 phase: 6
 ---
@@ -7,9 +7,9 @@ phase: 6
 ## Current State
 
 **Mode:** BUILD
-**Active task:** none — picking up 6-005 (eval-gated promotion) next; an MCTS-trained checkpoint is now producible end-to-end
+**Active task:** none — picking up 6-006 (continuous interleaved loop) next
 **Tasks in review:** none
-**Recently completed (2026-05-07):** 6-002 MCTS policy, 6-002c batched MCTS, 6-003 self-play visits recording, 6-003a warm-start checkpoint, 6-004 AlphaZero loss, 6-004b MCTS data-collector CLI wiring
+**Recently completed (2026-05-07/08):** 6-002 MCTS policy, 6-002c batched MCTS, 6-003 self-play visits recording, 6-003a warm-start checkpoint, 6-004 AlphaZero loss, 6-004b MCTS data-collector CLI wiring, 6-005 eval-gated promotion
 **Warm-start landed:** `runs/warm-start/v1/checkpoints/v1-final.pt` won 32/50 (64%) vs random in 50-game eval; manifest at `runs/warm-start/manifest.json` (committed)
 **Phase:** 6 of 11 — MCTS + AlphaZero
 **PRD status:** Approved (REQ-021 added 2026-05-06)
@@ -18,8 +18,8 @@ phase: 6
 
 ## Resume Here
 
-1. **Next task:** 6-005 (eval-gated promotion). With 6-004b landed, `helperbot train --config train.alphazero.yaml` now resolves to an MCTS data collector through the `data_collector_factory` slot, so an actual MCTS-trained checkpoint is producible end-to-end (modulo wall-time).
-2. **First MCTS-driven smoke run still pending:** the integration test exercises the factory through a stub engine; an end-to-end run with the real node bridge has NOT been executed yet. Worth doing as a quick sanity check before 6-005, with overrides `n_self_play_games=1 train_steps=1 mcts.simulations=8` to keep wall-time small.
+1. **Next task:** 6-006 (continuous interleaved self-play + training loop, per ADR-004). Per-step plumbing for promotion already in place (6-005 added `should_promote`, the `eval.report` channel, and the eval-factory/opponent slots on `TrainPolicy`); 6-006 needs to (a) restructure `execute()` so self-play and training interleave instead of running sequentially, (b) introduce a worker pool / process boundary so promoted checkpoints actually swap in, (c) extend the eval gate from end-of-training to "every L training steps". 6-005's `_run_eval_gate` is the right hook to call periodically.
+2. **MCTS end-to-end smoke landed (2026-05-07 23:09 BRT):** `helperbot train --config configs/train.alphazero.smoke.yaml --seed 0` finished cleanly. 1 self-play game produced 251 samples (251 moves × 4 sims = ~1000 bridge snapshot/restore round-trips), final_loss=3.378 with all four components emitted on `trainer.step`. The 6-004b factory wiring is therefore exercised end-to-end against the real node bridge, not just stubs. New config `python/configs/train.alphazero.smoke.yaml` is the canonical "does the wiring still work" test.
 3. **Deferred (per ADR-010):** 6-002b (true blob snapshot) — wait for 6-005/6-006 to reveal whether the action-replay snapshot cost remains the bottleneck once self-play episodes are in flight.
 4. **Pre-existing slow-test fix (2026-05-07):** `tests/e2e/test_reproducibility.py` was calling the post-5-008 signature of `_resolve_schema` without the `deck_pool=` kwarg; fix committed at `fca0a3a`. Not yet rerun (the test is `slow` and takes ~15 min); fix is mechanical.
 
@@ -32,9 +32,11 @@ phase: 6
 - Three review tasks (6-002, 6-002c, 6-003a) verified and moved to `docs/tasks/completed/`; pre-existing reproducibility test fix committed as `fca0a3a`.
 - 6-003 (RunSelfPlayEpisode adaptation): `_TrainingSample.mcts_visits` + `set_active_handle` wiring in `_play_one_game`; in-process stub-engine integration test. Committed as `f8c42b6`.
 - 6-004 (AlphaZero loss): `alphazero_loss(...)` with cross-entropy on visits + MSE on terminal reward + L2; one-hot fallback for non-MCTS samples; `LossComponents` logged separately on `trainer.step`. Committed as `5423679`.
-- 6-004b (MCTS CLI wiring): `data_collector_factory` slot on `TrainPolicy`, exclusivity invariant on `__post_init__`, lazy `MctsPolicy` import inside the factory closure (keeps `train_cmd.py` torch-import-free per ADR-002), `train.alphazero.yaml` updated to include `data_collector: mcts` + `mcts:` block. 5 integration tests cover the factory resolver and exclusivity invariants.
+- 6-004b (MCTS CLI wiring): `data_collector_factory` slot on `TrainPolicy`, exclusivity invariant on `__post_init__`, lazy `MctsPolicy` import. 5 integration tests cover the factory resolver and exclusivity invariants.
+- MCTS end-to-end smoke: `helperbot train --config configs/train.alphazero.smoke.yaml --seed 0` finished cleanly (1 game, 251 moves, ~1000 bridge snapshot/restore round-trips). Validates 6-004b against the real node bridge, not just stubs.
+- 6-005 (eval-gated promotion): pure `should_promote(report, *, threshold, min_games)` + `PromotionDecision` dataclass; `eval_player_factory` + `eval_opponent` slots on `TrainPolicy`; end-of-training eval emits `eval.report` channel; CLI reads nested `eval:` block. 12 new tests (9 promotion unit + 3 eval-gate integration). Worker-reload-on-promotion semantics deferred to 6-006 since single-process trainer has no worker pool.
 
-**Why it stopped here:** 6-004b done; 508 non-slow tests passing; ready for 6-005 OR an MCTS smoke run with the real bridge.
+**Why it stopped here:** 6-005 done; 520 non-slow tests passing; ready for 6-006 (continuous interleaved loop).
 
 ## Blockers
 
