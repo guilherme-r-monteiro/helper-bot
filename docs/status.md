@@ -27,7 +27,8 @@ phase: 6
 4. **DISCOVERIES from re-running tests/e2e/test_reproducibility.py (slow) on 2026-05-08:**
    - **(critical, fixed at 8f1e8ec):** the 6-004 alphazero_loss produced NaN on any multi-sample batch with variable legal-action counts. Padded action positions get logits=-inf via the network mask; log_softmax at those positions is -inf; soft_targets is 0 there; 0 × -inf = NaN. The unit tests passed because the toy fixture had uniform `_N_ACTIONS=3`; the MCTS end-to-end smoke passed because `batch_size=1` skips inter-sample padding. The fix is `log_probs.masked_fill(~action_mask, 0.0)` before the soft-target product, plus a regression test `test_alphazero_loss_handles_variable_action_counts_in_batch` (n_actions = [1, 2, 3, 5, 8] in one batch). After fix: smoke recipe reproduces healthy losses (policy 1.59 → 0.82 over 80 steps).
    - **(also fixed at 8f1e8ec):** `tests/e2e/test_reproducibility.py::_winrate_vs_random` built `deck_pool` inline from raw YAML paths instead of resolved card-ID arrays — fca0a3a only patched `_resolve_schema`. Replaced with `_resolve_deck_pool(...)` to mirror what the CLI does.
-   - **(ADR-011 §3 amendment, recorded 2026-05-08):** while sketching 6-006c I realized workers can't push raw `EpisodeStep` to the queue and let the trainer re-encode — `EpisodeStep` doesn't carry per-step `legal_actions`, which the trainer needs for `net.encode_actions(...)`. Workers must encode samples inline at production time; queue carries `tuple[TrainingSample, ...]` (or equivalent) instead. ADR-011 amended; 6-006b's `WorkerEpisode` will need to be extended (or a 6-006c-time refactor) to carry encoded samples alongside the EpisodeStep tuple. Recommend reading the amendment before kicking off 6-006c.
+   - **Slow reproducibility test confirmed green at 8f1e8ec** — `pytest tests/e2e/test_reproducibility.py -v -m slow` passes in 147s with both fixes applied (two seed-identical smoke runs produce eval winrates within ADR-008's 2pp tolerance band).
+   - **(ADR-011 §3 amendment, recorded 2026-05-08, committed at 93e0023):** while sketching 6-006c I realized workers can't push raw `EpisodeStep` to the queue and let the trainer re-encode — `EpisodeStep` doesn't carry per-step `legal_actions`, which the trainer needs for `net.encode_actions(...)`. Workers must encode samples inline at production time; queue carries `tuple[TrainingSample, ...]` (or equivalent) instead. ADR-011 amended; 6-006b's `WorkerEpisode` will need to be extended (or a 6-006c-time refactor) to carry encoded samples alongside the EpisodeStep tuple. Recommend reading the amendment before kicking off 6-006c.
 
 ## Last Session
 
@@ -43,6 +44,24 @@ phase: 6
 - 6-005 (eval-gated promotion): pure `should_promote(report, *, threshold, min_games)` + `PromotionDecision` dataclass; `eval_player_factory` + `eval_opponent` slots on `TrainPolicy`; end-of-training eval emits `eval.report` channel; CLI reads nested `eval:` block. 12 new tests (9 promotion unit + 3 eval-gate integration). Worker-reload-on-promotion semantics deferred to 6-006 since single-process trainer has no worker pool.
 
 **Why it stopped here:** 6-005 done; 520 non-slow tests passing; ready for 6-006 (continuous interleaved loop).
+
+## Autonomous session 2026-05-08 02:00–03:00 BRT (after user went to sleep)
+
+What landed during this session:
+- ADR-011 (continuous loop orchestration concretes) + amendment
+- 6-006a (network distribution helper, 8/8 unit tests)
+- 6-006b (worker entry point, 4/4 integration tests)
+- 6-006 task spec rewritten to reference ADR-011
+- Critical NaN regression in alphazero_loss caught + fixed (8f1e8ec) — would have silently broken every batched training run
+- Reproducibility deck_pool bug also fixed in the same commit
+- Slow reproducibility test re-validated end-to-end (147s, green)
+
+Test counts moved from 520 → 533 passing (13 new tests), coverage stable around 89.5%.
+
+The user should review:
+1. **ADR-011** + its amendment — this is the design surface for 6-006c. The amendment in particular changes the queue payload shape from raw EpisodeStep to encoded samples.
+2. **The 6-006c task** is the only remaining big code task in Phase 6. Per ADR-011 it's mechanical-ish; per the amendment it also needs a refactor of `_TrainingSample` from private to public + a small extension of 6-006b's `WorkerEpisode`. I deliberately did NOT implement 6-006c autonomously — the multiprocessing surface has too many subtle traps for unattended work.
+3. **The NaN bug fix** at 8f1e8ec is non-optional; without it, every previous "training works" claim from this branch was in fact silently broken on any batch with variable action counts. The 6-004 / 6-005 / 6-004b commits are still architecturally correct, but the bug means they were never actually exercised against representative data until 8f1e8ec.
 
 ## Blockers
 
