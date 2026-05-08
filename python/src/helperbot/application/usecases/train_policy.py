@@ -44,7 +44,9 @@ class TrainConfig:
     train_steps: int = 200
     batch_size: int = 64
     learning_rate: float = 1e-3
-    value_loss_weight: float = 0.5
+    policy_loss_weight: float = 1.0
+    value_loss_weight: float = 1.0
+    l2_loss_weight: float = 1e-4
     network: NetworkConfig = field(default_factory=NetworkConfig)
     device: str = "auto"
     metric_channel_step: str = "trainer.step"
@@ -60,6 +62,13 @@ class TrainConfig:
                 raise ValueError(f"{name} must be a positive int, got {value!r}")
         if self.learning_rate <= 0:
             raise ValueError("learning_rate must be > 0")
+        for name, weight in (
+            ("policy_loss_weight", self.policy_loss_weight),
+            ("value_loss_weight", self.value_loss_weight),
+            ("l2_loss_weight", self.l2_loss_weight),
+        ):
+            if weight < 0:
+                raise ValueError(f"{name} must be >= 0, got {weight!r}")
         if self.device not in {"auto", "cpu", "cuda"}:
             raise ValueError(f"device must be one of 'auto'/'cpu'/'cuda', got {self.device!r}")
 
@@ -152,19 +161,26 @@ class TrainPolicy:
         for train_step in range(config.train_steps):
             batch_indices = [rng.randrange(len(samples)) for _ in range(config.batch_size)]
             batch = [samples[i] for i in batch_indices]
-            loss = _train_one_step(
+            components = _train_one_step(
                 net=net,
                 optimizer=optimizer,
                 batch=batch,
+                policy_loss_weight=config.policy_loss_weight,
                 value_loss_weight=config.value_loss_weight,
+                l2_loss_weight=config.l2_loss_weight,
                 device=device,
             )
-            final_loss = float(loss)
+            final_loss = components.total
             self.metrics_sink.emit(
                 MetricEvent(
                     channel=config.metric_channel_step,
                     step=train_step,
-                    fields={"loss": final_loss},
+                    fields={
+                        "loss": components.total,
+                        "policy_loss": components.policy,
+                        "value_loss": components.value,
+                        "l2_loss": components.l2,
+                    },
                 )
             )
 
@@ -298,16 +314,42 @@ def seed_everything(seed: int) -> None:
     torch.backends.cudnn.benchmark = False
 
 
-def _train_one_step(
+@dataclass(frozen=True)
+class LossComponents:
+    total: float
+    policy: float
+    value: float
+    l2: float
+
+
+def alphazero_loss(
     *,
     net: PolicyValueNet,
-    optimizer: torch.optim.Optimizer,
     batch: Sequence[_TrainingSample],
+    policy_loss_weight: float,
     value_loss_weight: float,
+    l2_loss_weight: float,
     device: torch.device,
-) -> float:
-    optimizer.zero_grad()
-    pad_index = net.pad_index
+) -> tuple[torch.Tensor, LossComponents]:
+    """AlphaZero training loss = policy + value + l2.
+
+    L = w_pi * policy + w_v * value + w_l2 * l2
+
+    policy = - sum_i pi_i * log p_theta(a_i | s)
+        where pi is the MCTS visit distribution (visit_i / total_visits).
+        When mcts_visits is absent (Random/Heuristic samples), pi is a one-hot
+        at chosen_action_index; the term then reduces to the usual NLL on the
+        chosen action and is mathematically equivalent to a standard supervised
+        cross-entropy.
+
+    value  = (v_theta(s) - z)^2
+        where z is the terminal reward in {-1, 0, +1} broadcast back to every
+        position in the episode (ADR-005: pure terminal reward, no shaping).
+
+    l2     = sum_theta theta^2 over trainable parameters.
+        Logged as a separate component so the metric is observable; AdamW's
+        built-in weight_decay would also work but hides the term from logs.
+    """
     max_actions = max(sample.action_features.shape[0] for sample in batch)
     batch_size = len(batch)
     zones = torch.stack([sample.zone_indices for sample in batch]).to(device)
@@ -317,28 +359,75 @@ def _train_one_step(
         dtype=batch[0].action_features.dtype,
     )
     action_mask = torch.zeros((batch_size, max_actions), dtype=torch.bool)
-    chosen_indices = torch.zeros((batch_size,), dtype=torch.long)
+    soft_targets = torch.zeros((batch_size, max_actions), dtype=torch.float32)
     rewards = torch.zeros((batch_size,), dtype=torch.float32)
     for row, sample in enumerate(batch):
         n = sample.action_features.shape[0]
         action_features[row, :n] = sample.action_features
         action_mask[row, :n] = True
-        chosen_indices[row] = sample.chosen_action_index
+        soft_targets[row, :n] = _soft_target(sample, n_actions=n)
         rewards[row] = sample.reward
     action_features = action_features.to(device)
     action_mask = action_mask.to(device)
-    chosen_indices = chosen_indices.to(device)
+    soft_targets = soft_targets.to(device)
     rewards = rewards.to(device)
-    _ = pad_index
 
     logits, value = net(zones, scalars, action_features, action_mask=action_mask)
     log_probs = torch.log_softmax(logits, dim=-1)
-    policy_loss = -log_probs.gather(1, chosen_indices.unsqueeze(1)).squeeze(1).mean()
+    policy_loss = -(soft_targets * log_probs).sum(dim=-1).mean()
     value_loss = ((value - rewards) ** 2).mean()
-    loss = policy_loss + value_loss_weight * value_loss
-    loss.backward()
+    l2_loss = torch.zeros((), device=device)
+    for param in net.parameters():
+        if param.requires_grad:
+            l2_loss = l2_loss + (param * param).sum()
+    total: torch.Tensor = (
+        policy_loss_weight * policy_loss + value_loss_weight * value_loss + l2_loss_weight * l2_loss
+    )
+    components = LossComponents(
+        total=float(total.detach().item()),
+        policy=float(policy_loss.detach().item()),
+        value=float(value_loss.detach().item()),
+        l2=float(l2_loss.detach().item()),
+    )
+    return total, components
+
+
+def _soft_target(sample: _TrainingSample, *, n_actions: int) -> torch.Tensor:
+    target = torch.zeros((n_actions,), dtype=torch.float32)
+    visits = sample.mcts_visits
+    if visits is not None and visits.counts:
+        total = sum(visits.counts.values())
+        if total > 0:
+            for index, count in visits.counts.items():
+                if 0 <= index < n_actions:
+                    target[index] = count / total
+            return target
+    target[sample.chosen_action_index] = 1.0
+    return target
+
+
+def _train_one_step(
+    *,
+    net: PolicyValueNet,
+    optimizer: torch.optim.Optimizer,
+    batch: Sequence[_TrainingSample],
+    policy_loss_weight: float,
+    value_loss_weight: float,
+    l2_loss_weight: float,
+    device: torch.device,
+) -> LossComponents:
+    optimizer.zero_grad()
+    total, components = alphazero_loss(
+        net=net,
+        batch=batch,
+        policy_loss_weight=policy_loss_weight,
+        value_loss_weight=value_loss_weight,
+        l2_loss_weight=l2_loss_weight,
+        device=device,
+    )
+    total.backward()  # type: ignore[no-untyped-call]
     optimizer.step()
-    return float(loss.detach().item())
+    return components
 
 
 def _resolve_device(spec: str) -> torch.device:
@@ -355,7 +444,9 @@ def _config_to_payload(
         "train_steps": config.train_steps,
         "batch_size": config.batch_size,
         "learning_rate": config.learning_rate,
+        "policy_loss_weight": config.policy_loss_weight,
         "value_loss_weight": config.value_loss_weight,
+        "l2_loss_weight": config.l2_loss_weight,
         "device": config.device,
         "network": {
             "card_dim": config.network.card_dim,

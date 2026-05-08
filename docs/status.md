@@ -1,5 +1,5 @@
 ---
-updated: 2026-05-07T17:00:00Z
+updated: 2026-05-07T18:00:00Z
 mode: BUILD
 phase: 6
 ---
@@ -7,9 +7,9 @@ phase: 6
 ## Current State
 
 **Mode:** BUILD
-**Active task:** none — picking up 6-004 (AlphaZero loss: cross-entropy against MCTS visits) next
+**Active task:** none — picking up 6-005 (eval-gated promotion) next, with the MCTS CLI wiring carved out of 6-004 still pending
 **Tasks in review:** none
-**Recently completed (2026-05-07):** 6-002 MCTS policy, 6-002c batched MCTS, 6-003 self-play visits recording, 6-003a warm-start checkpoint
+**Recently completed (2026-05-07):** 6-002 MCTS policy, 6-002c batched MCTS, 6-003 self-play visits recording, 6-003a warm-start checkpoint, 6-004 AlphaZero loss
 **Warm-start landed:** `runs/warm-start/v1/checkpoints/v1-final.pt` won 32/50 (64%) vs random in 50-game eval; manifest at `runs/warm-start/manifest.json` (committed)
 **Phase:** 6 of 11 — MCTS + AlphaZero
 **PRD status:** Approved (REQ-021 added 2026-05-06)
@@ -18,20 +18,22 @@ phase: 6
 
 ## Resume Here
 
-1. **Next task:** 6-004 (AlphaZero loss). With 6-003 landed, every `_TrainingSample` produced by an MCTS data collector now carries `mcts_visits: MctsVisits | None`. 6-004 replaces the chosen-action cross-entropy in `_train_one_step` with a soft target (visit_count / total_visits), keeping the value loss as-is and falling back to the one-hot target when `mcts_visits is None` (so non-MCTS smoke runs still work).
-2. **Deferred (per ADR-010):** 6-002b (true blob snapshot) — wait for 6-005/6-006 to reveal whether the action-replay snapshot cost remains the bottleneck once self-play episodes are in flight.
-3. **Pre-existing slow-test fix (2026-05-07):** `tests/e2e/test_reproducibility.py` was calling the post-5-008 signature of `_resolve_schema` without the `deck_pool=` kwarg; fix committed at `fca0a3a`. Not yet rerun (the test is `slow` and takes ~15 min); fix is mechanical.
+1. **MCTS CLI wiring (carve-out from 6-004):** `train.alphazero.yaml` exists but the CLI's `data_collector` resolver only knows `random/heuristic/neural`. Either fold this into 6-005 or open `6-004b-mcts-data-collector.md` so `helperbot train --config train.alphazero.yaml` can actually exercise the new loss end-to-end. Until then, the alphazero loss is exercised only by the integration test and by smoke configs (which fall back to one-hot via `_soft_target`).
+2. **Next task in backlog:** 6-005 (eval-gated promotion).
+3. **Deferred (per ADR-010):** 6-002b (true blob snapshot) — wait for 6-005/6-006 to reveal whether the action-replay snapshot cost remains the bottleneck once self-play episodes are in flight.
+4. **Pre-existing slow-test fix (2026-05-07):** `tests/e2e/test_reproducibility.py` was calling the post-5-008 signature of `_resolve_schema` without the `deck_pool=` kwarg; fix committed at `fca0a3a`. Not yet rerun (the test is `slow` and takes ~15 min); fix is mechanical.
 
 ## Last Session
 
-**What was done (overnight 2026-05-06/07 → afternoon 2026-05-07):**
+**What was done (overnight 2026-05-06/07 → evening 2026-05-07):**
 
 - 6-002c (batched MCTS) finished overnight: 13 unit tests, latency artifact, 8.5× speedup at sims=100/batch=32. Committed as `3afdd45`.
 - 6-003a (warm-start checkpoint): manifest + integration test + runner script committed as `46a4f5d`; checkpoint produced 32/50 wins vs random.
 - Three review tasks (6-002, 6-002c, 6-003a) verified and moved to `docs/tasks/completed/`; pre-existing reproducibility test fix committed as `fca0a3a`.
-- 6-003 (RunSelfPlayEpisode adaptation): `_TrainingSample.mcts_visits` field added; `_play_one_game` calls `set_active_handle` (when supported) and threads `visits` from `select_action` onto every sample. New integration test `test_selfplay_episode_with_mcts.py` covers MCTS-with-visits and Random-without-visits paths via an in-process stub engine — 2/2 pass, full non-slow suite 500 passed at 90.25% coverage.
+- 6-003 (RunSelfPlayEpisode adaptation): `_TrainingSample.mcts_visits` + `set_active_handle` wiring in `_play_one_game`; in-process stub-engine integration test. Committed as `f8c42b6`.
+- 6-004 (AlphaZero loss): `alphazero_loss(...)` with cross-entropy on visits + MSE on terminal reward + L2; one-hot fallback for non-MCTS samples; `LossComponents` logged separately on `trainer.step`; `train.alphazero.yaml` recipe; 3 integration tests cover decreasing components, fallback, and total = weighted-sum invariant. CLI wiring of MCTS as a `data_collector` is intentionally NOT in this PR (per user decision; carved out for 6-005 or a 6-004b follow-up).
 
-**Why it stopped here:** 6-003 implementation, test, and verification complete. Ready to pick up 6-004 (AlphaZero loss).
+**Why it stopped here:** 6-004 loss + tests + config landed; user decision needed on whether MCTS CLI wiring becomes its own task or folds into 6-005.
 
 ## Blockers
 
