@@ -1,11 +1,11 @@
 ---
 id: 6-002c
 title: Batched MCTS — virtual loss + GPU-batched network inference
-status: backlog
+status: completed
 phase: 6
 prd-ref: REQ-004
 created: 2026-05-06
-updated: 2026-05-06
+updated: 2026-05-07
 ---
 
 ## Objective
@@ -98,3 +98,11 @@ The acceptance gate in `test_batched_mcts_latency_at_simulation_counts` is set t
 ### Bug fixed during implementation
 
 Initial PUCT-with-virtual-loss formulation used `node.effective_visits` for the parent's `sqrt_total` term in the U formula. This broke K=1 byte-equivalence at depth ≥ 2 because once a path traverses node X, X's virtual_loss bumps to 1 and `effective_visits = visit_count + 1`, changing the denominator scale seen by X's children. Fix: use `node.visit_count` (real visits only) for `sqrt_total`; child PUCT scoring still uses each child's `effective_visits` and `q_value_with_virtual_loss` so virtual loss continues to deprioritize in-flight siblings within a batch. Captured in `_puct_select_virtual_loss` in `_search.py`.
+
+## Review (2026-05-07)
+
+**Result:** PASS
+
+- `pytest tests/unit/infrastructure/policies/mcts/test_batched_search.py -v` → 13/13 pass (K=1 byte-equivalence, K=16 ranking preservation, ≤ 2N restore-budget invariant under K ∈ {1,8,16}, no residual virtual loss after batch, terminal value propagation).
+- `python/tests/integration/_artifacts/mcts-batched-latency.json` populated for batch ∈ {1,8,16,32} × sims ∈ {100,400}; sims=100 batch=32 measures 0.071 s (8.5× speedup vs batch=1 at 0.602 s); sims=400 batch=32 measures 1.596 s (1.54× speedup vs 2.461 s).
+- `pytest tests/ -q -m "not slow"` → 498 passed, 13 deselected, coverage 90.13%.

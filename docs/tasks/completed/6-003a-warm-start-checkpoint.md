@@ -1,11 +1,11 @@
 ---
 id: 6-003a
 title: Phase 5 supervised warm-start checkpoint persisted at runs/warm-start
-status: backlog
+status: completed
 phase: 6
 prd-ref: REQ-004
 created: 2026-05-06
-updated: 2026-05-06
+updated: 2026-05-07
 ---
 
 ## Objective
@@ -73,3 +73,12 @@ The 5-008 sign-off ran this recipe end-to-end and recorded 44/50 wins. This task
 The 60% gate in the verification command is intentionally below the recipe's measured 88% so that random training noise does not flake the gate. If a fresh run drops below 60%, that is a real regression and should be investigated — not the gate that needs loosening.
 
 `runs/warm-start/checkpoint.pt` is gitignored (large file). The manifest is committed. 6-003 onward consumes both via the `checkpoint:runs/warm-start` URI which already understands the directory layout.
+
+## Review (2026-05-07)
+
+**Result:** PASS
+
+- `pytest tests/integration/training/test_warm_start_manifest.py -v` → 4/4 pass.
+- Manifest at `python/runs/warm-start/manifest.json` reports 32/50 (64%) wins vs random with seed=42 over 50 games — exceeds the 60% strength gate.
+- `pytest tests/ -q -m "not slow"` → 498 passed, 13 deselected, coverage 90.13%.
+- Manifest schema includes the required `{git_commit, config_hash, seed, network_config, wins, games, date_iso, checkpoint_relative_path}` fields.

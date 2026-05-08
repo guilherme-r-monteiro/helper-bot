@@ -1,11 +1,11 @@
 ---
 id: 6-002
 title: MctsPolicy — wraps NeuralPolicy with MCTS lookahead
-status: backlog
+status: completed
 phase: 6
 prd-ref: REQ-004
 created: 2026-05-05
-updated: 2026-05-06
+updated: 2026-05-07
 ---
 
 ## Objective
@@ -84,3 +84,10 @@ Recorded in `python/tests/integration/_artifacts/mcts-latency.json`. These numbe
 - `python/src/helperbot/infrastructure/adapters/headless_engine.py` — `discard_search_handle(handle)` (no recycle counter increment)
 - `python/tests/unit/infrastructure/policies/test_mcts_policy.py` — 10 unit tests with stub `IExpandEngine` (protocol conformance, visit-distribution shape, root-snapshot-once invariant, ≤ 2N restore budget under MctsPolicy)
 - `python/tests/integration/infrastructure/policies/test_mcts_policy.py` — 3 slow-marked tests (single-call wiring smoke, 50-game head-to-head, 100/400/800-sim latency capture)
+
+## Review (2026-05-07)
+
+**Result:** PASS
+
+- Slow-run artifacts present and consistent: `python/tests/integration/_artifacts/mcts-wiring-summary.json` (4 games completed, 2 winners + 2 max-action capped) and `mcts-latency.json` (sims 100/400/800 captured at 0.74 / 2.53 / 5.32 s on cuda).
+- `pytest tests/ -q -m "not slow"` → 498 passed, 13 deselected, coverage 90.13%.

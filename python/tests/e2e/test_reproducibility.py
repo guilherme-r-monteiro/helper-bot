@@ -15,6 +15,7 @@ from helperbot.infrastructure.adapters.headless_engine import HeadlessEngineAdap
 from helperbot.infrastructure.cli.train_cmd import (
     _build_train_config,
     _load_config,
+    _resolve_deck_pool,
     _resolve_schema,
 )
 from helperbot.infrastructure.cli.train_cmd import run as run_train
@@ -73,7 +74,8 @@ def _winrate_vs_random(
     config_payload: dict[str, object],
     seed: int,
 ) -> float:
-    schema = _resolve_schema(config_payload)
+    deck_pool_for_schema = _resolve_deck_pool(config_payload, config_dir=_SMOKE_CONFIG.parent)
+    schema = _resolve_schema(config_payload, deck_pool=deck_pool_for_schema)
     train_config = _build_train_config(config_payload)
     from helperbot.infrastructure.policies._network import PolicyValueNet  # noqa: PLC0415
 
