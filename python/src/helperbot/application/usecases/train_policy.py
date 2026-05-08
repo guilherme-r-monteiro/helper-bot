@@ -483,7 +483,8 @@ def alphazero_loss(
 
     logits, value = net(zones, scalars, action_features, action_mask=action_mask)
     log_probs = torch.log_softmax(logits, dim=-1)
-    policy_loss = -(soft_targets * log_probs).sum(dim=-1).mean()
+    safe_log_probs = log_probs.masked_fill(~action_mask, 0.0)
+    policy_loss = -(soft_targets * safe_log_probs).sum(dim=-1).mean()
     value_loss = ((value - rewards) ** 2).mean()
     l2_loss = torch.zeros((), device=device)
     for param in net.parameters():

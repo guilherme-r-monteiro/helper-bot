@@ -93,10 +93,7 @@ def _winrate_vs_random(
         bridge_script_path=str(_BRIDGE_SCRIPT),
     )
     use_case = EvaluateBot(engine=engine)
-    decks = config_payload.get("decks")
-    if not isinstance(decks, list) or not decks:
-        raise AssertionError("smoke config must specify decks")
-    deck_pool = tuple((str(deck),) for deck in decks)
+    deck_pool = _resolve_deck_pool(config_payload, config_dir=_SMOKE_CONFIG.parent)
 
     report = use_case.execute(
         player_a=neural,

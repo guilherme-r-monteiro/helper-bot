@@ -162,6 +162,51 @@ def test_alphazero_loss_uses_one_hot_fallback_when_visits_missing(
     assert components.l2 >= 0
 
 
+def test_alphazero_loss_handles_variable_action_counts_in_batch(
+    network: PolicyValueNet,
+) -> None:
+    torch.manual_seed(123)
+    batch: list[TrainingSample] = []
+    for sample_index, n_actions in enumerate([1, 2, 3, 5, 8]):
+        zones = torch.zeros((TOTAL_ZONES, _MAX_ZONE_SIZE), dtype=torch.long)
+        zones[0, 0] = (sample_index % _VOCAB_SIZE) + 1
+        scalars = torch.randn((SCALAR_DIM,), dtype=torch.float32) * 0.1
+        action_features = torch.randn((n_actions, ACTION_FEATURE_DIM), dtype=torch.float32) * 0.1
+        target_action = sample_index % n_actions
+        counts = dict.fromkeys(range(n_actions), 1)
+        counts[target_action] = 30
+        batch.append(
+            TrainingSample(
+                zone_indices=zones,
+                scalars=scalars,
+                action_features=action_features,
+                chosen_action_index=target_action,
+                reward=1.0 if sample_index % 2 == 0 else -1.0,
+                mcts_visits=MctsVisits(counts=counts),
+            )
+        )
+
+    _, components = alphazero_loss(
+        net=network,
+        batch=batch,
+        policy_loss_weight=1.0,
+        value_loss_weight=1.0,
+        l2_loss_weight=1e-4,
+        device=torch.device("cpu"),
+    )
+
+    import math  # noqa: PLC0415
+
+    assert math.isfinite(components.total), (
+        f"total loss must be finite with variable-action-count batch, "
+        f"got {components.total}; "
+        f"policy={components.policy} value={components.value} l2={components.l2}"
+    )
+    assert math.isfinite(components.policy)
+    assert math.isfinite(components.value)
+    assert math.isfinite(components.l2)
+
+
 def test_alphazero_loss_components_match_total(network: PolicyValueNet) -> None:
     batch = _make_batch(with_visits=True)
     policy_w, value_w, l2_w = 0.7, 0.3, 0.05
