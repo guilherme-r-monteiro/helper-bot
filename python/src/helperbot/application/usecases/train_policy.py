@@ -2,11 +2,16 @@ from __future__ import annotations
 
 import hashlib
 import json
+import multiprocessing as mp
+import os
+import queue as queue_module
 import random
+import signal
 import subprocess
 import time
+from collections import deque
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
@@ -21,6 +26,10 @@ from helperbot.infrastructure.policies._network import (
     NetworkConfig,
     PolicyValueNet,
 )
+from helperbot.infrastructure.training._network_distribution import (
+    publish_network,
+    read_current_network_path,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -33,6 +42,7 @@ if TYPE_CHECKING:
     from helperbot.domain.policy import MctsVisits, Policy
 
     DataCollectorFactory = Callable[[PolicyValueNet], Policy]
+    EngineFactory = Callable[[], IGameEngine]
 
 
 _MAX_STEPS_PER_GAME = 5_000
@@ -58,8 +68,23 @@ class TrainConfig:
     eval_threshold: float = 0.55
     eval_min_games: int = 20
     eval_seed_offset: int = 7919
+    workers: int = 0
+    eval_interval_steps: int = 500
+    replay_capacity: int = 50_000
+    shutdown_timeout_seconds: float = 30.0
+    max_wall_time_seconds: float = 0.0
+    max_total_train_steps: int = 0
+    simulations: int = 200
+    c_puct: float = 1.5
+    mcts_batch_size: int = 1
+    worker_max_games: int = 0
+    queue_max_size: int = 1024
+    queue_get_timeout: float = 0.05
+    queue_drain_per_iter: int = 64
+    metric_channel_promoted: str = "network.promoted"
+    metric_channel_worker_error: str = "worker.error"
 
-    def __post_init__(self) -> None:
+    def __post_init__(self) -> None:  # noqa: PLR0912
         for name, value in (
             ("n_self_play_games", self.n_self_play_games),
             ("train_steps", self.train_steps),
@@ -86,16 +111,39 @@ class TrainConfig:
             raise ValueError(f"eval_min_games must be >= 1, got {self.eval_min_games!r}")
         if self.device not in {"auto", "cpu", "cuda"}:
             raise ValueError(f"device must be one of 'auto'/'cpu'/'cuda', got {self.device!r}")
+        if self.workers < -1:
+            raise ValueError(f"workers must be -1, 0, or positive, got {self.workers!r}")
+        if self.eval_interval_steps < 1:
+            raise ValueError(
+                f"eval_interval_steps must be >= 1, got {self.eval_interval_steps!r}",
+            )
+        if self.replay_capacity < 1:
+            raise ValueError(f"replay_capacity must be >= 1, got {self.replay_capacity!r}")
+        if self.shutdown_timeout_seconds < 0:
+            raise ValueError(
+                f"shutdown_timeout_seconds must be >= 0, got {self.shutdown_timeout_seconds!r}",
+            )
+        if self.simulations < 1:
+            raise ValueError(f"simulations must be >= 1, got {self.simulations!r}")
+        if self.c_puct <= 0:
+            raise ValueError(f"c_puct must be > 0, got {self.c_puct!r}")
+        if self.mcts_batch_size < 1:
+            raise ValueError(f"mcts_batch_size must be >= 1, got {self.mcts_batch_size!r}")
+        if self.queue_max_size < 1:
+            raise ValueError(f"queue_max_size must be >= 1, got {self.queue_max_size!r}")
 
 
 @dataclass
-class _TrainingSample:
+class TrainingSample:
     zone_indices: torch.Tensor
     scalars: torch.Tensor
     action_features: torch.Tensor
     chosen_action_index: int
     reward: float
     mcts_visits: MctsVisits | None = None
+
+
+_TrainingSample = TrainingSample
 
 
 @dataclass(frozen=True)
@@ -119,6 +167,7 @@ class TrainPolicy:
     data_collector_factory: DataCollectorFactory | None = None
     eval_player_factory: DataCollectorFactory | None = None
     eval_opponent: Policy | None = None
+    engine_factory: EngineFactory | None = None
 
     def __post_init__(self) -> None:
         if (self.data_collector is None) == (self.data_collector_factory is None):
@@ -143,6 +192,14 @@ class TrainPolicy:
     ) -> TrainResult:
         if not deck_pool:
             raise ValueError("deck_pool must contain at least one deck")
+        if config.workers != 0:
+            return self._execute_continuous(
+                config=config,
+                seed=seed,
+                deck_pool=deck_pool,
+                run_id=run_id,
+                config_overrides=config_overrides,
+            )
         seed_everything(seed)
 
         config_payload = _config_to_payload(config, overrides=config_overrides)
@@ -165,7 +222,7 @@ class TrainPolicy:
         )
 
         rng = random.Random(seed)
-        samples: list[_TrainingSample] = []
+        samples: list[TrainingSample] = []
         for game_index in range(config.n_self_play_games):
             game_seed = rng.randrange(1 << 31)
             deck_a, deck_b = _select_deck_pair(deck_pool, rng)
@@ -265,6 +322,419 @@ class TrainPolicy:
             summary=summary,
         )
 
+    def _execute_continuous(  # noqa: PLR0915
+        self,
+        *,
+        config: TrainConfig,
+        seed: int,
+        deck_pool: Sequence[Sequence[str]],
+        run_id: RunId | None,
+        config_overrides: Mapping[str, object] | None,
+    ) -> TrainResult:
+        if self.engine_factory is None:
+            raise ValueError(
+                "TrainPolicy.engine_factory is required when TrainConfig.workers != 0",
+            )
+        seed_everything(seed)
+        _configure_torch_mp_sharing()
+
+        from helperbot.infrastructure.training._worker import (  # noqa: PLC0415
+            WorkerLaunchArgs,
+            worker_main,
+        )
+
+        config_payload = _config_to_payload(config, overrides=config_overrides)
+        metadata = RunMetadata(
+            config=config_payload,
+            seed=seed,
+            git_commit=_git_commit(),
+        )
+        actual_run_id = self.run_recorder.start_run(metadata, run_id=run_id)
+        run_dir = self.run_recorder.path_for(actual_run_id)
+
+        device = _resolve_device(config.device)
+        net = PolicyValueNet(self.schema, config.network).to(device)
+        net.train()
+        optimizer = torch.optim.AdamW(net.parameters(), lr=config.learning_rate)
+
+        publish_network(
+            run_dir,
+            step=0,
+            state_dict={
+                key: tensor.detach().cpu().clone() for key, tensor in net.state_dict().items()
+            },
+            run_id=str(actual_run_id),
+        )
+
+        n_workers = _resolve_worker_count(config.workers)
+        deck_pool_tuple: tuple[tuple[str, ...], ...] = tuple(
+            tuple(str(card) for card in deck) for deck in deck_pool
+        )
+
+        ctx = mp.get_context("spawn")
+        mp_queue: Any = ctx.Queue(maxsize=config.queue_max_size)
+        shutdown_event = ctx.Event()
+
+        worker_processes: list[mp.process.BaseProcess] = []
+        for worker_id in range(n_workers):
+            launch_args = WorkerLaunchArgs(
+                worker_id=worker_id,
+                schema=self.schema,
+                network_config=config.network,
+                run_dir=run_dir,
+                deck_pool=deck_pool_tuple,
+                base_seed=seed,
+                simulations=config.simulations,
+                c_puct=config.c_puct,
+                batch_size=config.mcts_batch_size,
+                device="cpu",
+                max_games=config.worker_max_games,
+                engine_factory=self.engine_factory,
+                queue=mp_queue,
+                shutdown_event=shutdown_event,
+            )
+            proc = ctx.Process(
+                target=worker_main,
+                args=(launch_args,),
+                name=f"helperbot-worker-{worker_id}",
+                daemon=False,
+            )
+            proc.start()
+            worker_processes.append(proc)
+
+        prev_sigint = signal.getsignal(signal.SIGINT)
+        prev_sigterm = signal.getsignal(signal.SIGTERM)
+
+        def _signal_shutdown(_signum: int, _frame: object) -> None:
+            shutdown_event.set()
+
+        signal.signal(signal.SIGINT, _signal_shutdown)
+        signal.signal(signal.SIGTERM, _signal_shutdown)
+
+        replay: deque[TrainingSample] = deque(maxlen=config.replay_capacity)
+        rng = random.Random(seed + 99991)
+        train_step_count = 0
+        n_episodes_drained = 0
+        n_promotions = 0
+        n_worker_errors = 0
+        eval_history: list[Mapping[str, object]] = []
+        last_promoted_step = 0
+        final_loss = 0.0
+        started_at = time.monotonic()
+
+        try:
+            while not shutdown_event.is_set():
+                if (
+                    config.max_total_train_steps > 0
+                    and train_step_count >= config.max_total_train_steps
+                ):
+                    break
+                if (
+                    config.max_wall_time_seconds > 0.0
+                    and (time.monotonic() - started_at) >= config.max_wall_time_seconds
+                ):
+                    break
+
+                drained_this_iter = self._drain_queue(
+                    mp_queue=mp_queue,
+                    replay=replay,
+                    config=config,
+                    n_episodes_drained_so_far=n_episodes_drained,
+                )
+                n_episodes_drained += drained_this_iter.episodes
+                n_worker_errors += drained_this_iter.errors
+
+                if not _alive_workers(worker_processes) and mp_queue.empty():
+                    break
+
+                if len(replay) < max(config.batch_size, 1):
+                    time.sleep(0.01)
+                    continue
+
+                batch = _sample_batch(replay, config.batch_size, rng)
+                components = _train_one_step(
+                    net=net,
+                    optimizer=optimizer,
+                    batch=batch,
+                    policy_loss_weight=config.policy_loss_weight,
+                    value_loss_weight=config.value_loss_weight,
+                    l2_loss_weight=config.l2_loss_weight,
+                    device=device,
+                )
+                train_step_count += 1
+                final_loss = components.total
+                self.metrics_sink.emit(
+                    MetricEvent(
+                        channel=config.metric_channel_step,
+                        step=train_step_count,
+                        fields={
+                            "loss": components.total,
+                            "policy_loss": components.policy,
+                            "value_loss": components.value,
+                            "l2_loss": components.l2,
+                            "replay_size": len(replay),
+                        },
+                    )
+                )
+
+                if (
+                    config.eval_games > 0
+                    and self.eval_player_factory is not None
+                    and train_step_count % config.eval_interval_steps == 0
+                ):
+                    promotion_fields = self._run_continuous_eval_gate(
+                        challenger_net=net,
+                        run_dir=run_dir,
+                        config=config,
+                        seed=seed,
+                        deck_pool=deck_pool,
+                        train_step=train_step_count,
+                        n_promotions=n_promotions,
+                        from_step=last_promoted_step,
+                    )
+                    eval_history.append(promotion_fields)
+                    if promotion_fields.get("promoted"):
+                        publish_network(
+                            run_dir,
+                            step=train_step_count,
+                            state_dict={
+                                key: tensor.detach().cpu().clone()
+                                for key, tensor in net.state_dict().items()
+                            },
+                            run_id=str(actual_run_id),
+                        )
+                        self.metrics_sink.emit(
+                            MetricEvent(
+                                channel=config.metric_channel_promoted,
+                                step=train_step_count,
+                                fields={
+                                    "from_step": last_promoted_step,
+                                    "to_step": train_step_count,
+                                    "win_rate": promotion_fields.get("win_rate_a"),
+                                    "games": promotion_fields.get("games"),
+                                },
+                            )
+                        )
+                        n_promotions += 1
+                        last_promoted_step = train_step_count
+        finally:
+            shutdown_event.set()
+            self._shutdown_workers(worker_processes, config.shutdown_timeout_seconds)
+            tail = self._drain_queue(
+                mp_queue=mp_queue,
+                replay=replay,
+                config=config,
+                n_episodes_drained_so_far=n_episodes_drained,
+                until_empty=True,
+            )
+            n_episodes_drained += tail.episodes
+            n_worker_errors += tail.errors
+            try:
+                mp_queue.close()
+                mp_queue.join_thread()
+            except Exception:
+                pass
+            signal.signal(signal.SIGINT, prev_sigint)
+            signal.signal(signal.SIGTERM, prev_sigterm)
+
+        net.eval()
+        checkpoint = Checkpoint(
+            step=train_step_count,
+            model_state_dict={
+                key: tensor.detach().cpu().clone() for key, tensor in net.state_dict().items()
+            },
+            optimizer_state_dict=optimizer.state_dict(),
+            config_hash=_config_hash(config_payload),
+            git_commit=metadata.git_commit,
+            seed=seed,
+        )
+        checkpoint_id = CheckpointId(f"{actual_run_id}-final")
+        self.checkpoint_store.save(checkpoint, checkpoint_id=checkpoint_id)
+
+        wall_time = time.monotonic() - started_at
+        extra: dict[str, object] = {
+            "mode": "continuous",
+            "n_workers": n_workers,
+            "n_episodes_drained": n_episodes_drained,
+            "n_train_steps": train_step_count,
+            "n_promotions": n_promotions,
+            "n_worker_errors": n_worker_errors,
+            "checkpoint_id": str(checkpoint_id),
+            "eval_history": eval_history,
+            "wall_time_seconds": wall_time,
+            "replay_size": len(replay),
+        }
+        summary = RunSummary(
+            total_steps=train_step_count,
+            final_eval={"final_loss": final_loss, "n_promotions": float(n_promotions)},
+            extra=extra,
+        )
+        self.run_recorder.finalize(actual_run_id, summary)
+        self.metrics_sink.close()
+
+        return TrainResult(
+            run_id=actual_run_id,
+            checkpoint_id=checkpoint_id,
+            final_loss=final_loss,
+            n_self_play_games=n_episodes_drained,
+            n_train_steps=train_step_count,
+            summary=summary,
+        )
+
+    def _drain_queue(
+        self,
+        *,
+        mp_queue: Any,
+        replay: deque[TrainingSample],
+        config: TrainConfig,
+        n_episodes_drained_so_far: int,
+        until_empty: bool = False,
+    ) -> _DrainStats:
+        episodes = 0
+        errors = 0
+        cap = (1 << 30) if until_empty else config.queue_drain_per_iter
+        timeout = 0.0 if until_empty else config.queue_get_timeout
+        while episodes + errors < cap:
+            try:
+                item = mp_queue.get_nowait() if until_empty else mp_queue.get(timeout=timeout)
+            except queue_module.Empty:
+                break
+            kind = item[0]
+            if kind == "episode":
+                _, worker_id, episode = item
+                replay.extend(episode.samples)
+                episodes += 1
+                self.metrics_sink.emit(
+                    MetricEvent(
+                        channel=config.metric_channel_episode,
+                        step=n_episodes_drained_so_far + episodes,
+                        fields={
+                            "worker_id": worker_id,
+                            "winner_side": episode.winner_side or "draw",
+                            "steps": episode.n_steps,
+                            "samples_collected": len(episode.samples),
+                        },
+                    )
+                )
+            elif kind == "error":
+                _, worker_id, message = item
+                errors += 1
+                self.metrics_sink.emit(
+                    MetricEvent(
+                        channel=config.metric_channel_worker_error,
+                        step=n_episodes_drained_so_far + episodes + errors,
+                        fields={"worker_id": worker_id, "error": message},
+                    )
+                )
+        return _DrainStats(episodes=episodes, errors=errors)
+
+    def _shutdown_workers(
+        self,
+        workers: Sequence[mp.process.BaseProcess],
+        timeout_seconds: float,
+    ) -> None:
+        deadline = time.monotonic() + max(0.0, timeout_seconds)
+        for proc in workers:
+            remaining = max(0.0, deadline - time.monotonic())
+            proc.join(timeout=remaining)
+        for proc in workers:
+            if proc.is_alive():
+                proc.terminate()
+                proc.join(timeout=5.0)
+        for proc in workers:
+            if proc.is_alive():
+                proc.kill()
+                proc.join(timeout=1.0)
+
+    def _run_continuous_eval_gate(
+        self,
+        *,
+        challenger_net: PolicyValueNet,
+        run_dir: object,
+        config: TrainConfig,
+        seed: int,
+        deck_pool: Sequence[Sequence[str]],
+        train_step: int,
+        n_promotions: int,
+        from_step: int,
+    ) -> Mapping[str, object]:
+        from helperbot.application.usecases._promotion import should_promote  # noqa: PLC0415
+        from helperbot.application.usecases.evaluate_bot import EvaluateBot  # noqa: PLC0415
+
+        if self.eval_player_factory is None:
+            return {"promoted": False, "reason": "no eval_player_factory"}
+
+        challenger = self.eval_player_factory(challenger_net)
+
+        champion_path = read_current_network_path(run_dir)  # type: ignore[arg-type]
+        if champion_path is None:
+            champion: object = self.eval_opponent
+            if champion is None:
+                return {"promoted": False, "reason": "no champion network published"}
+        else:
+            champion_net = PolicyValueNet(self.schema, config.network).to(
+                next(challenger_net.parameters()).device,
+            )
+            state = torch.load(
+                champion_path,
+                map_location=next(challenger_net.parameters()).device,
+                weights_only=True,
+            )
+            if isinstance(state, dict) and "model_state_dict" in state:
+                champion_net.load_state_dict(state["model_state_dict"])
+            elif isinstance(state, dict) and "state_dict" in state:
+                champion_net.load_state_dict(state["state_dict"])
+            elif isinstance(state, dict):
+                champion_net.load_state_dict(state)
+            champion_net.eval()
+            champion = self.eval_player_factory(champion_net)
+
+        evaluator = EvaluateBot(engine=self.engine)
+        report = evaluator.execute(
+            player_a=challenger,
+            player_b=champion,  # type: ignore[arg-type]
+            n_games=config.eval_games,
+            deck_pool=deck_pool,
+            seed=seed + config.eval_seed_offset + train_step,
+        )
+        decision = should_promote(
+            report,
+            threshold=config.eval_threshold,
+            min_games=config.eval_min_games,
+        )
+        promoted = decision.promoted
+        reason = decision.reason
+        if (
+            not promoted
+            and n_promotions == 0
+            and report.wins_a >= max(1, config.eval_min_games // 2)
+        ):
+            promoted = True
+            reason = (
+                f"first-promotion relaxed bar (wins_a={report.wins_a} "
+                f">= eval_min_games/2={config.eval_min_games // 2}); ADR-011 §4"
+            )
+        fields: dict[str, object] = {
+            "promoted": promoted,
+            "win_rate_a": decision.win_rate,
+            "games": decision.games,
+            "threshold": decision.threshold,
+            "wins_a": report.wins_a,
+            "wins_b": report.wins_b,
+            "draws": report.draws,
+            "reason": reason,
+            "from_step": from_step,
+            "to_step": train_step,
+        }
+        self.metrics_sink.emit(
+            MetricEvent(
+                channel=config.metric_channel_eval,
+                step=train_step,
+                fields=fields,
+            )
+        )
+        return fields
+
     def _resolve_active_collector(self, override: Policy | None) -> Policy:
         if override is not None:
             return override
@@ -331,14 +801,14 @@ class TrainPolicy:
         seed: int,
         game_id: str,
         data_collector: Policy | None = None,
-    ) -> tuple[list[_TrainingSample], str | None, int]:
+    ) -> tuple[list[TrainingSample], str | None, int]:
         collector = self._resolve_active_collector(data_collector)
         view = self.engine.start_game(deck_a, deck_b, seed, game_id=game_id)
         _bind_active_handle(collector, view.game_id)
         steps = 0
         last_state_hash = ""
         blacklisted: set[str] = set()
-        pending: list[tuple[_TrainingSample, str]] = []
+        pending: list[tuple[TrainingSample, str]] = []
 
         try:
             while view.terminal is None and steps < _MAX_STEPS_PER_GAME:
@@ -363,7 +833,7 @@ class TrainPolicy:
                 zones, scalars = net.encode_observation(encoded_observation)
                 action_features = net.encode_actions(legal_actions)
 
-                sample = _TrainingSample(
+                sample = TrainingSample(
                     zone_indices=zones[0].detach().clone(),
                     scalars=scalars[0].detach().clone(),
                     action_features=action_features[0].detach().clone(),
@@ -386,7 +856,7 @@ class TrainPolicy:
             self.engine.close(view.game_id)
 
         winner_side = _winner_side(view.terminal)
-        finalized: list[_TrainingSample] = []
+        finalized: list[TrainingSample] = []
         for sample, side in pending:
             if winner_side is None:
                 reward = 0.0
@@ -395,7 +865,7 @@ class TrainPolicy:
             else:
                 reward = -1.0
             finalized.append(
-                _TrainingSample(
+                TrainingSample(
                     zone_indices=sample.zone_indices,
                     scalars=sample.scalars,
                     action_features=sample.action_features,
@@ -411,6 +881,44 @@ def _bind_active_handle(collector: Policy, game_id: GameHandle) -> None:
     set_active_handle = getattr(collector, "set_active_handle", None)
     if callable(set_active_handle):
         set_active_handle(game_id)
+
+
+@dataclass(frozen=True)
+class _DrainStats:
+    episodes: int
+    errors: int
+
+
+def _configure_torch_mp_sharing() -> None:
+    try:
+        import torch.multiprocessing as torch_mp  # noqa: PLC0415
+
+        if torch_mp.get_sharing_strategy() != "file_system":  # type: ignore[no-untyped-call]
+            torch_mp.set_sharing_strategy("file_system")  # type: ignore[no-untyped-call]
+    except (RuntimeError, ImportError):
+        pass
+
+
+def _resolve_worker_count(workers: int) -> int:
+    if workers > 0:
+        return workers
+    if workers == -1:
+        cpu = os.cpu_count() or 2
+        return max(1, cpu // 2 - 1)
+    raise ValueError(f"workers must be > 0 or == -1 in continuous mode, got {workers!r}")
+
+
+def _alive_workers(workers: Sequence[mp.process.BaseProcess]) -> bool:
+    return any(proc.is_alive() for proc in workers)
+
+
+def _sample_batch(
+    replay: deque[TrainingSample],
+    batch_size: int,
+    rng: random.Random,
+) -> list[TrainingSample]:
+    snapshot = tuple(replay)
+    return [snapshot[rng.randrange(len(snapshot))] for _ in range(batch_size)]
 
 
 def seed_everything(seed: int) -> None:
@@ -434,7 +942,7 @@ class LossComponents:
 def alphazero_loss(
     *,
     net: PolicyValueNet,
-    batch: Sequence[_TrainingSample],
+    batch: Sequence[TrainingSample],
     policy_loss_weight: float,
     value_loss_weight: float,
     l2_loss_weight: float,
@@ -502,7 +1010,7 @@ def alphazero_loss(
     return total, components
 
 
-def _soft_target(sample: _TrainingSample, *, n_actions: int) -> torch.Tensor:
+def _soft_target(sample: TrainingSample, *, n_actions: int) -> torch.Tensor:
     target = torch.zeros((n_actions,), dtype=torch.float32)
     visits = sample.mcts_visits
     if visits is not None and visits.counts:
@@ -520,7 +1028,7 @@ def _train_one_step(
     *,
     net: PolicyValueNet,
     optimizer: torch.optim.Optimizer,
-    batch: Sequence[_TrainingSample],
+    batch: Sequence[TrainingSample],
     policy_loss_weight: float,
     value_loss_weight: float,
     l2_loss_weight: float,
@@ -634,5 +1142,6 @@ __all__ = [
     "TrainConfig",
     "TrainPolicy",
     "TrainResult",
+    "TrainingSample",
     "seed_everything",
 ]

@@ -28,6 +28,9 @@ class MctsVisits:
                 raise ValueError("MctsVisits counts cannot be negative")
         object.__setattr__(self, "counts", MappingProxyType(dict(self.counts)))
 
+    def __reduce__(self) -> tuple[type, tuple[dict[int, int]]]:
+        return (self.__class__, (dict(self.counts),))
+
 
 @runtime_checkable
 class Policy(Protocol):

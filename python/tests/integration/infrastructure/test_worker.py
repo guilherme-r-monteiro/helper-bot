@@ -186,9 +186,17 @@ def test_worker_returns_episode_with_visits_at_every_step(
     assert result.n_steps == _DEPTH_LIMIT
     assert result.winner_side == _PLAYER1
     assert len(result.steps) == _DEPTH_LIMIT
+    assert len(result.samples) == _DEPTH_LIMIT
     for step in result.steps:
         assert step.mcts_visits, "every step should have visits"
         assert sum(step.mcts_visits.values()) == 8
+    rewards = {sample.reward for sample in result.samples}
+    assert rewards <= {-1.0, 1.0}, "samples must carry terminal reward, not 0.0"
+    for sample in result.samples:
+        assert sample.zone_indices.ndim == 2  # (n_zones, max_zone_size)
+        assert sample.scalars.ndim == 1
+        assert sample.action_features.ndim == 2  # (n_actions, action_feature_dim)
+        assert 0 <= sample.chosen_action_index < sample.action_features.shape[0]
 
 
 def test_worker_reads_published_network(

@@ -137,6 +137,8 @@ layers = [
 ]
 ignore_imports = [
     "helperbot.application.usecases.train_policy -> helperbot.infrastructure.policies._network",
+    "helperbot.application.usecases.train_policy -> helperbot.infrastructure.training._network_distribution",
+    "helperbot.application.usecases.train_policy -> helperbot.infrastructure.training._worker",
 ]
 
 [[tool.importlinter.contracts]]

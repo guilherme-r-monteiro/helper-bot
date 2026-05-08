@@ -7,11 +7,9 @@ import torch
 
 from helperbot.application.usecases.train_policy import (
     LossComponents,
+    TrainingSample,
     _train_one_step,
     alphazero_loss,
-)
-from helperbot.application.usecases.train_policy import (
-    _TrainingSample as TrainingSample,
 )
 from helperbot.domain.encoding._card_id import CardId
 from helperbot.domain.encoding.schema import EncodingSchema, FeatureLayout

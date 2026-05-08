@@ -1,12 +1,17 @@
 from __future__ import annotations
 
+import contextlib
+import queue as queue_module
+import random
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 import torch
 
 from helperbot.application.ports.game_engine import IGameEngine
+from helperbot.application.usecases.train_policy import TrainingSample
 from helperbot.domain.action import Action, action_from_wire, action_to_wire
+from helperbot.domain.encoding.encoder import encode
 from helperbot.domain.episode import EpisodeStep
 from helperbot.domain.state import GameState
 from helperbot.infrastructure.policies._network import NetworkConfig, PolicyValueNet
@@ -17,10 +22,113 @@ from helperbot.infrastructure.training._network_distribution import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Callable, Sequence
+    from multiprocessing.synchronize import Event as MpEvent
     from pathlib import Path
 
     from helperbot.domain.encoding.schema import EncodingSchema
+
+
+@dataclass(frozen=True)
+class WorkerLaunchArgs:
+    worker_id: int
+    schema: EncodingSchema
+    network_config: NetworkConfig
+    run_dir: Path
+    deck_pool: tuple[tuple[str, ...], ...]
+    base_seed: int
+    simulations: int
+    c_puct: float
+    batch_size: int
+    device: str
+    max_games: int
+    engine_factory: Callable[[], IGameEngine]
+    queue: Any
+    shutdown_event: MpEvent
+    queue_put_timeout: float = 1.0
+
+
+def worker_main(args: WorkerLaunchArgs) -> None:
+    if not args.deck_pool:
+        return
+    try:
+        import torch.multiprocessing as torch_mp  # noqa: PLC0415
+
+        if torch_mp.get_sharing_strategy() != "file_system":  # type: ignore[no-untyped-call]
+            torch_mp.set_sharing_strategy("file_system")  # type: ignore[no-untyped-call]
+    except (RuntimeError, ImportError):
+        pass
+    engine = args.engine_factory()
+    rng = random.Random(args.base_seed * 1_000_003 + args.worker_id * 17 + 1)
+    games_played = 0
+    try:
+        while not args.shutdown_event.is_set():
+            if args.max_games > 0 and games_played >= args.max_games:
+                break
+            game_seed = rng.randrange(1 << 31)
+            deck_a, deck_b = _select_deck_pair(args.deck_pool, rng)
+            try:
+                episode = run_one_episode(
+                    engine=engine,
+                    schema=args.schema,
+                    network_config=args.network_config,
+                    run_dir=args.run_dir,
+                    seed=game_seed,
+                    game_id=f"worker{args.worker_id}-game{games_played}",
+                    deck_a=deck_a,
+                    deck_b=deck_b,
+                    simulations=args.simulations,
+                    c_puct=args.c_puct,
+                    batch_size=args.batch_size,
+                    device=args.device,
+                )
+            except Exception as exc:
+                _put_with_shutdown(
+                    args.queue,
+                    ("error", args.worker_id, repr(exc)),
+                    args.shutdown_event,
+                    args.queue_put_timeout,
+                )
+                continue
+            _put_with_shutdown(
+                args.queue,
+                ("episode", args.worker_id, episode),
+                args.shutdown_event,
+                args.queue_put_timeout,
+            )
+            games_played += 1
+    finally:
+        close_all = getattr(engine, "close_all", None)
+        if callable(close_all):
+            with contextlib.suppress(Exception):
+                close_all()
+
+
+def _put_with_shutdown(
+    q: Any,
+    item: Any,
+    shutdown_event: MpEvent,
+    timeout: float,
+) -> None:
+    while not shutdown_event.is_set():
+        try:
+            q.put(item, timeout=timeout)
+            return
+        except queue_module.Full:
+            continue
+
+
+def _select_deck_pair(
+    deck_pool: tuple[tuple[str, ...], ...],
+    rng: random.Random,
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    if len(deck_pool) == 1:
+        return deck_pool[0], deck_pool[0]
+    first_idx = rng.randrange(len(deck_pool))
+    second_idx = rng.randrange(len(deck_pool) - 1)
+    if second_idx >= first_idx:
+        second_idx += 1
+    return deck_pool[first_idx], deck_pool[second_idx]
 
 
 _PLAYER1 = "player1"
@@ -31,6 +139,7 @@ _DEFAULT_MAX_STEPS = 5_000
 @dataclass(frozen=True)
 class WorkerEpisode:
     steps: tuple[EpisodeStep, ...]
+    samples: tuple[TrainingSample, ...]
     winner_side: str | None
     n_steps: int
 
@@ -75,18 +184,23 @@ def run_one_episode(
     policy.set_active_handle(view.game_id)
 
     try:
-        steps, n_steps, terminal = _play_episode(
+        steps, samples, n_steps, terminal = _play_episode(
             engine=engine,
             policy=policy,
+            net=net,
+            schema=schema,
             view=view,
             max_steps=max_steps,
         )
     finally:
         engine.close(view.game_id)
 
+    winner_side = _winner_side(terminal)
+    finalized_samples = _apply_terminal_reward(samples, winner_side)
     return WorkerEpisode(
         steps=steps,
-        winner_side=_winner_side(terminal),
+        samples=finalized_samples,
+        winner_side=winner_side,
         n_steps=n_steps,
     )
 
@@ -123,10 +237,13 @@ def _play_episode(
     *,
     engine: IGameEngine,
     policy: MctsPolicy,
+    net: PolicyValueNet,
+    schema: EncodingSchema,
     view: Any,
     max_steps: int,
-) -> tuple[tuple[EpisodeStep, ...], int, Any]:
-    pending: list[EpisodeStep] = []
+) -> tuple[tuple[EpisodeStep, ...], tuple[_PendingSample, ...], int, Any]:
+    pending_steps: list[EpisodeStep] = []
+    pending_samples: list[_PendingSample] = []
     last_state_hash = ""
     blacklisted: set[str] = set()
     n_steps = 0
@@ -148,12 +265,28 @@ def _play_episode(
         legal_actions = tuple(action for _, action in candidates)
 
         chosen, visits = policy.select_action(state_obj, legal_actions)
+        chosen_index = legal_actions.index(chosen)
+
+        encoded_observation = encode(state_obj, schema)
+        zones, scalars = net.encode_observation(encoded_observation)
+        action_features = net.encode_actions(legal_actions)
+
+        sample = TrainingSample(
+            zone_indices=zones[0].detach().clone(),
+            scalars=scalars[0].detach().clone(),
+            action_features=action_features[0].detach().clone(),
+            chosen_action_index=chosen_index,
+            reward=0.0,
+            mcts_visits=visits,
+        )
+
         step = EpisodeStep(
             state=state_obj,
             mcts_visits=_visits_to_wire(visits, legal_actions),
             action=chosen,
         )
-        pending.append(step)
+        pending_steps.append(step)
+        pending_samples.append(_PendingSample(sample=sample, active_side=active_name))
 
         wire = action_to_wire(chosen)
         view = engine.apply_action(view.game_id, wire)
@@ -165,7 +298,38 @@ def _play_episode(
             blacklisted.clear()
         last_state_hash = new_hash
 
-    return tuple(pending), n_steps, view.terminal
+    return tuple(pending_steps), tuple(pending_samples), n_steps, view.terminal
+
+
+@dataclass(frozen=True)
+class _PendingSample:
+    sample: TrainingSample
+    active_side: str
+
+
+def _apply_terminal_reward(
+    pending: tuple[_PendingSample, ...],
+    winner_side: str | None,
+) -> tuple[TrainingSample, ...]:
+    finalized: list[TrainingSample] = []
+    for entry in pending:
+        if winner_side is None:
+            reward = 0.0
+        elif entry.active_side == winner_side:
+            reward = 1.0
+        else:
+            reward = -1.0
+        finalized.append(
+            TrainingSample(
+                zone_indices=entry.sample.zone_indices,
+                scalars=entry.sample.scalars,
+                action_features=entry.sample.action_features,
+                chosen_action_index=entry.sample.chosen_action_index,
+                reward=reward,
+                mcts_visits=entry.sample.mcts_visits,
+            )
+        )
+    return tuple(finalized)
 
 
 def _visits_to_wire(visits: object | None, legal_actions: Sequence[Action]) -> dict[str, int]:
