@@ -1,0 +1,20 @@
+n_self_play_games: 200
+train_steps: 8000
+batch_size: 256
+learning_rate: 0.0005
+value_loss_weight: 0.5
+device: cuda
+
+network:
+  card_dim: 48
+  hidden_dim: 192
+  trunk_hidden: 256
+  trunk_layers: 3
+  max_zone_size: 24
+  action_encoder_hidden: 192
+
+decks:
+  - node/test/e2e/_fixtures/deck-a.json
+  - node/test/e2e/_fixtures/deck-b.json
+
+runs_dir: runs/warm-start

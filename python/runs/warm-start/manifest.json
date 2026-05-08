@@ -1,0 +1,22 @@
+{
+  "checkpoint_relative_path": "v1/checkpoints/v1-final.pt",
+  "config_hash": "73f08ce82ff1fc34ade463a43a9ba316aa5fb6614fd7cfa5630c8fe954733b0f",
+  "config_path": "configs/train.warm-start.yaml",
+  "date_iso": "2026-05-07T03:43:34.555409+00:00",
+  "draws": 0,
+  "games": 50,
+  "git_commit": "3afdd455c6e61ae4d061f330e97aeb3dfccb77fc",
+  "network_config": {
+    "action_encoder_hidden": 192,
+    "card_dim": 48,
+    "hidden_dim": 192,
+    "max_zone_size": 24,
+    "trunk_hidden": 256,
+    "trunk_layers": 3
+  },
+  "run_id": "v1",
+  "seed": 0,
+  "win_rate_a": 0.64,
+  "wins_a": 32,
+  "wins_b": 18
+}

@@ -7,9 +7,9 @@ phase: 6
 ## Current State
 
 **Mode:** BUILD (autonomous, overnight 2026-05-06/07)
-**Active task:** none — 6-002c moved to review (494/494 non-slow pass, latency artifact persisted, batch=32 at sims=100 measured at 8.3× speedup vs batch=1)
-**Tasks in review:** `docs/tasks/review/6-002-mcts-policy.md`, `docs/tasks/review/6-002c-batched-mcts.md`
-**Next:** 6-003a (warm-start checkpoint) — independent of engine throughput, GPU-only, ~2 minutes per run on RTX 3050 per the 5-008 sign-off
+**Active task:** none — picking up 6-003 (RunSelfPlayEpisode adaptation for MCTS) next
+**Tasks in review:** `docs/tasks/review/6-002-mcts-policy.md`, `docs/tasks/review/6-002c-batched-mcts.md`, `docs/tasks/review/6-003a-warm-start-checkpoint.md`
+**Warm-start landed:** `runs/warm-start/v1/checkpoints/v1-final.pt` won 32/50 (64%) vs random in 50-game eval; manifest at `runs/warm-start/manifest.json`
 **Phase:** 6 of 11 — MCTS + AlphaZero
 **PRD status:** Approved (REQ-021 added 2026-05-06)
 **Architecture status:** Approved (Search-Time Game Model section + REQ-021 row added 2026-05-06)

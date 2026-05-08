@@ -29,7 +29,10 @@ yarn-error.log*
 .yarn/
 coverage/
 
-runs/
+runs/*
+!runs/warm-start/
+runs/warm-start/*
+!runs/warm-start/manifest.json
 replays/
 evaluations/*
 !evaluations/req-005-heuristic-vs-random/
