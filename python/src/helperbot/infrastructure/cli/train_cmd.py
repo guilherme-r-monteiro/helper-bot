@@ -26,7 +26,9 @@ from helperbot.infrastructure.policies._network import NetworkConfig
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from helperbot.application.usecases.train_policy import DataCollectorFactory
     from helperbot.domain.policy import Policy
+    from helperbot.infrastructure.policies._network import PolicyValueNet
 
 
 _USAGE = "helperbot train --config <path> --seed <int> [--node <bin>] [--bridge-script <path>]"
@@ -71,7 +73,7 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=_default_bridge_script_path(),
     )
-    parser.add_argument("--data-collector", default="heuristic")
+    parser.add_argument("--data-collector", default=None)
     parser.add_argument("--checkpoint-dir", type=Path, default=None)
     parser.add_argument("--runs-dir", type=Path, default=None)
     parser.add_argument("--metrics-path", type=Path, default=None)
@@ -87,7 +89,8 @@ def _execute(args: argparse.Namespace) -> Any:
     train_config = _build_train_config(config_payload)
     deck_pool = _resolve_deck_pool(config_payload, config_dir=config_path.parent)
     schema = _resolve_schema(config_payload, deck_pool=deck_pool)
-    data_collector = _resolve_data_collector(args.data_collector, seed=args.seed)
+
+    collector_name = args.data_collector or str(config_payload.get("data_collector", "heuristic"))
 
     runs_dir = Path(args.runs_dir or config_payload.get("runs_dir") or "runs")
     run_id = RunId(args.run_id) if args.run_id else _generate_run_id()
@@ -107,14 +110,26 @@ def _execute(args: argparse.Namespace) -> Any:
     run_recorder = DiskRunRecorder(runs_dir)
     metrics_sink = JsonlMetricsSink(metrics_path)
 
-    use_case = TrainPolicy(
-        engine=engine,
-        schema=schema,
-        data_collector=data_collector,
-        checkpoint_store=checkpoint_store,
-        run_recorder=run_recorder,
-        metrics_sink=metrics_sink,
-    )
+    factory = _resolve_data_collector_factory(collector_name, config_payload, engine=engine)
+    if factory is not None:
+        use_case = TrainPolicy(
+            engine=engine,
+            schema=schema,
+            checkpoint_store=checkpoint_store,
+            run_recorder=run_recorder,
+            metrics_sink=metrics_sink,
+            data_collector_factory=factory,
+        )
+    else:
+        data_collector = _resolve_data_collector(collector_name, seed=args.seed)
+        use_case = TrainPolicy(
+            engine=engine,
+            schema=schema,
+            checkpoint_store=checkpoint_store,
+            run_recorder=run_recorder,
+            metrics_sink=metrics_sink,
+            data_collector=data_collector,
+        )
     return use_case.execute(
         config=train_config,
         seed=args.seed,
@@ -367,6 +382,40 @@ def _resolve_data_collector(name: str, *, seed: int) -> Policy:
     if name not in available_policy_ids():
         raise ValueError(f"unknown data-collector policy {name!r}")
     return build_policy(name, seed=seed)
+
+
+def _resolve_data_collector_factory(
+    name: str,
+    payload: Mapping[str, Any],
+    *,
+    engine: HeadlessEngineAdapter,
+) -> DataCollectorFactory | None:
+    if name != "mcts":
+        return None
+    mcts_payload = payload.get("mcts", {})
+    if not isinstance(mcts_payload, Mapping):
+        raise ValueError(
+            "config 'mcts' must be a mapping (e.g. simulations / c_puct / batch_size) "
+            "when data_collector=mcts",
+        )
+    simulations = int(mcts_payload.get("simulations", 200))
+    c_puct = float(mcts_payload.get("c_puct", 1.5))
+    batch_size = int(mcts_payload.get("batch_size", 1))
+
+    def factory(net: PolicyValueNet) -> Policy:
+        from helperbot.infrastructure.policies.mcts_policy import MctsPolicy  # noqa: PLC0415
+
+        net_device = next(net.parameters()).device
+        return MctsPolicy(
+            net,
+            engine=engine,
+            simulations=simulations,
+            c_puct=c_puct,
+            batch_size=batch_size,
+            device=net_device,
+        )
+
+    return factory
 
 
 __all__ = ["run"]

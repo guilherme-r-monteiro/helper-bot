@@ -1,5 +1,5 @@
 ---
-updated: 2026-05-07T18:00:00Z
+updated: 2026-05-07T19:00:00Z
 mode: BUILD
 phase: 6
 ---
@@ -7,9 +7,9 @@ phase: 6
 ## Current State
 
 **Mode:** BUILD
-**Active task:** none — 6-004b (MCTS data collector CLI wiring) is now in backlog; pick that up before 6-005 since 6-005 evaluations need an MCTS-trained checkpoint
+**Active task:** none — picking up 6-005 (eval-gated promotion) next; an MCTS-trained checkpoint is now producible end-to-end
 **Tasks in review:** none
-**Recently completed (2026-05-07):** 6-002 MCTS policy, 6-002c batched MCTS, 6-003 self-play visits recording, 6-003a warm-start checkpoint, 6-004 AlphaZero loss
+**Recently completed (2026-05-07):** 6-002 MCTS policy, 6-002c batched MCTS, 6-003 self-play visits recording, 6-003a warm-start checkpoint, 6-004 AlphaZero loss, 6-004b MCTS data-collector CLI wiring
 **Warm-start landed:** `runs/warm-start/v1/checkpoints/v1-final.pt` won 32/50 (64%) vs random in 50-game eval; manifest at `runs/warm-start/manifest.json` (committed)
 **Phase:** 6 of 11 — MCTS + AlphaZero
 **PRD status:** Approved (REQ-021 added 2026-05-06)
@@ -18,8 +18,8 @@ phase: 6
 
 ## Resume Here
 
-1. **Next task:** 6-004b (MCTS data collector CLI wiring) at `docs/tasks/backlog/6-004b-mcts-data-collector.md`. Adds `data_collector: mcts` resolution so `helperbot train --config train.alphazero.yaml` actually runs MCTS-driven self-play. Implementation hint: inject a `data_collector_factory: Callable[[PolicyValueNet], Policy]` slot on `TrainPolicy` so the policy is built once the training network exists, sharing the engine adapter with the trainer.
-2. **After 6-004b:** 6-005 (eval-gated promotion) — needs an MCTS-trained checkpoint to evaluate, so 6-004b unblocks it.
+1. **Next task:** 6-005 (eval-gated promotion). With 6-004b landed, `helperbot train --config train.alphazero.yaml` now resolves to an MCTS data collector through the `data_collector_factory` slot, so an actual MCTS-trained checkpoint is producible end-to-end (modulo wall-time).
+2. **First MCTS-driven smoke run still pending:** the integration test exercises the factory through a stub engine; an end-to-end run with the real node bridge has NOT been executed yet. Worth doing as a quick sanity check before 6-005, with overrides `n_self_play_games=1 train_steps=1 mcts.simulations=8` to keep wall-time small.
 3. **Deferred (per ADR-010):** 6-002b (true blob snapshot) — wait for 6-005/6-006 to reveal whether the action-replay snapshot cost remains the bottleneck once self-play episodes are in flight.
 4. **Pre-existing slow-test fix (2026-05-07):** `tests/e2e/test_reproducibility.py` was calling the post-5-008 signature of `_resolve_schema` without the `deck_pool=` kwarg; fix committed at `fca0a3a`. Not yet rerun (the test is `slow` and takes ~15 min); fix is mechanical.
 
@@ -31,9 +31,10 @@ phase: 6
 - 6-003a (warm-start checkpoint): manifest + integration test + runner script committed as `46a4f5d`; checkpoint produced 32/50 wins vs random.
 - Three review tasks (6-002, 6-002c, 6-003a) verified and moved to `docs/tasks/completed/`; pre-existing reproducibility test fix committed as `fca0a3a`.
 - 6-003 (RunSelfPlayEpisode adaptation): `_TrainingSample.mcts_visits` + `set_active_handle` wiring in `_play_one_game`; in-process stub-engine integration test. Committed as `f8c42b6`.
-- 6-004 (AlphaZero loss): `alphazero_loss(...)` with cross-entropy on visits + MSE on terminal reward + L2; one-hot fallback for non-MCTS samples; `LossComponents` logged separately on `trainer.step`; `train.alphazero.yaml` recipe; 3 integration tests cover decreasing components, fallback, and total = weighted-sum invariant. CLI wiring of MCTS as a `data_collector` is intentionally NOT in this PR (per user decision; carved out for 6-005 or a 6-004b follow-up).
+- 6-004 (AlphaZero loss): `alphazero_loss(...)` with cross-entropy on visits + MSE on terminal reward + L2; one-hot fallback for non-MCTS samples; `LossComponents` logged separately on `trainer.step`. Committed as `5423679`.
+- 6-004b (MCTS CLI wiring): `data_collector_factory` slot on `TrainPolicy`, exclusivity invariant on `__post_init__`, lazy `MctsPolicy` import inside the factory closure (keeps `train_cmd.py` torch-import-free per ADR-002), `train.alphazero.yaml` updated to include `data_collector: mcts` + `mcts:` block. 5 integration tests cover the factory resolver and exclusivity invariants.
 
-**Why it stopped here:** 6-004 loss + tests + config landed; user decision needed on whether MCTS CLI wiring becomes its own task or folds into 6-005.
+**Why it stopped here:** 6-004b done; 508 non-slow tests passing; ready for 6-005 OR an MCTS smoke run with the real bridge.
 
 ## Blockers
 

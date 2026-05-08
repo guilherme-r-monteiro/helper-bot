@@ -3,7 +3,7 @@ id: 6-004b
 title: MCTS data collector — wire MctsPolicy through the training CLI
 phase: 6
 prd-ref: REQ-004
-status: backlog
+status: completed
 created: 2026-05-07
 updated: 2026-05-07
 ---
@@ -74,3 +74,27 @@ The factory injection point matters: MctsPolicy needs the actual training networ
 The engine reference shared with the data collector is the SAME `HeadlessEngineAdapter` the trainer uses to drive games. MctsPolicy's expand_fn opens search handles via `engine.restore(blob, new_handle=...)` and closes them; per the 6-002 review notes, that close path uses `discard_search_handle` if the adapter exposes it (skips the recycle counter) and falls back to `engine.close` otherwise.
 
 The CLI's existing `_resolve_data_collector(name, *, seed)` returns a `Policy`. The new factory shape can either coexist (CLI returns either a Policy or a factory and TrainPolicy picks the right slot) or replace it (everything becomes a factory taking `net`). The latter is cleaner; the former is smaller-blast-radius. Pick whichever keeps the diff smallest while preserving the `TrainPolicy(data_collector=...)` smoke-test usage.
+
+## Implementation (2026-05-07)
+
+- `python/src/helperbot/application/usecases/train_policy.py`:
+  - `TrainPolicy.data_collector` is now `Policy | None`; new `data_collector_factory: Callable[[PolicyValueNet], Policy] | None` slot. `__post_init__` enforces exactly one of the two is set.
+  - `execute()` resolves the active collector once after `net.to(device)` and threads it into `_play_one_game(..., data_collector=...)`.
+  - `_play_one_game` accepts an optional `data_collector` override (defaults to `self.data_collector`); the new `_resolve_active_collector` and module-level `_bind_active_handle` helpers keep the play loop under the cyclomatic-complexity limit.
+- `python/src/helperbot/infrastructure/cli/train_cmd.py`:
+  - New `_resolve_data_collector_factory(name, payload, *, engine)` returns a closure when `name == "mcts"`, else None. The closure imports `MctsPolicy` lazily (keeps `train_cmd` torch-import-free per ADR-002 layer rules) and binds the network's device at factory call time so the search policy stays on the same device as the trainer's net.
+  - `--data-collector` argparse default is now `None`; `_execute` falls back to `config_payload.get("data_collector", "heuristic")` so the YAML can drive collector selection.
+  - When the factory is non-None the CLI builds `TrainPolicy(..., data_collector_factory=factory)`; otherwise it eagerly resolves a `Policy` and passes `data_collector=...` (the existing path).
+- `python/configs/train.alphazero.yaml`: adds `data_collector: mcts` and an `mcts:` block (`simulations: 200`, `c_puct: 1.5`, `batch_size: 16`).
+- `python/tests/integration/infrastructure/test_train_cmd_mcts_collector.py`: 5 tests covering (a) non-mcts names yield no factory, (b) malformed `mcts:` block raises, (c) MCTS factory + stub engine + `_play_one_game` records `MctsVisits` summing to the configured simulations on every step, (d) constructing TrainPolicy with both slots set raises, (e) constructing with neither raises.
+
+End-to-end smoke (`helperbot train --config train.alphazero.yaml`) is intentionally NOT run in this task — it requires the node bridge and full self-play wall-time. The slow `test_train_smoke.py` already covers the non-MCTS smoke path; an MCTS smoke test would belong in 6-005 alongside eval-gated promotion.
+
+## Review (2026-05-07)
+
+**Result:** PASS
+
+- `pytest tests/integration/infrastructure/test_train_cmd_mcts_collector.py -v` → 5/5 pass.
+- `pytest tests/ -q -m "not slow"` → 508 passed (503 + 5 new), 13 deselected, coverage 90.14%.
+- Layer-rules contract (`test_layer_rules.py`) green: `train_cmd.py` no longer imports torch directly; the device handling lives inside the deferred `MctsPolicy` import.
+- mypy + ruff clean on `train_policy.py`, `train_cmd.py`, and the new test.

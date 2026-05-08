@@ -23,14 +23,16 @@ from helperbot.infrastructure.policies._network import (
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Callable, Mapping, Sequence
 
     from helperbot.application.ports.checkpoint_store import ICheckpointStore
-    from helperbot.application.ports.game_engine import IGameEngine
+    from helperbot.application.ports.game_engine import GameHandle, IGameEngine
     from helperbot.application.ports.metrics_sink import IMetricsSink
     from helperbot.application.ports.run_recorder import IRunRecorder
     from helperbot.domain.encoding.schema import EncodingSchema
     from helperbot.domain.policy import MctsVisits, Policy
+
+    DataCollectorFactory = Callable[[PolicyValueNet], Policy]
 
 
 _MAX_STEPS_PER_GAME = 5_000
@@ -97,10 +99,18 @@ class TrainResult:
 class TrainPolicy:
     engine: IGameEngine
     schema: EncodingSchema
-    data_collector: Policy
     checkpoint_store: ICheckpointStore
     run_recorder: IRunRecorder
     metrics_sink: IMetricsSink
+    data_collector: Policy | None = None
+    data_collector_factory: DataCollectorFactory | None = None
+
+    def __post_init__(self) -> None:
+        if (self.data_collector is None) == (self.data_collector_factory is None):
+            raise ValueError(
+                "TrainPolicy requires exactly one of data_collector or "
+                "data_collector_factory to be set",
+            )
 
     def execute(
         self,
@@ -128,6 +138,12 @@ class TrainPolicy:
         net.train()
         optimizer = torch.optim.AdamW(net.parameters(), lr=config.learning_rate)
 
+        active_collector: Policy = (
+            self.data_collector_factory(net)
+            if self.data_collector_factory is not None
+            else self.data_collector  # type: ignore[assignment]
+        )
+
         rng = random.Random(seed)
         samples: list[_TrainingSample] = []
         for game_index in range(config.n_self_play_games):
@@ -139,6 +155,7 @@ class TrainPolicy:
                 deck_b=deck_b,
                 seed=game_seed,
                 game_id=f"train-{actual_run_id}-{game_index}",
+                data_collector=active_collector,
             )
             for sample in episode_samples:
                 samples.append(sample)
@@ -219,6 +236,17 @@ class TrainPolicy:
             summary=summary,
         )
 
+    def _resolve_active_collector(self, override: Policy | None) -> Policy:
+        if override is not None:
+            return override
+        if self.data_collector is None:
+            raise RuntimeError(
+                "no data collector available; "
+                "TrainPolicy was constructed with a factory but _play_one_game "
+                "was called without a resolved collector",
+            )
+        return self.data_collector
+
     def _play_one_game(
         self,
         *,
@@ -227,11 +255,11 @@ class TrainPolicy:
         deck_b: Sequence[str],
         seed: int,
         game_id: str,
+        data_collector: Policy | None = None,
     ) -> tuple[list[_TrainingSample], str | None, int]:
+        collector = self._resolve_active_collector(data_collector)
         view = self.engine.start_game(deck_a, deck_b, seed, game_id=game_id)
-        set_active_handle = getattr(self.data_collector, "set_active_handle", None)
-        if callable(set_active_handle):
-            set_active_handle(view.game_id)
+        _bind_active_handle(collector, view.game_id)
         steps = 0
         last_state_hash = ""
         blacklisted: set[str] = set()
@@ -253,7 +281,7 @@ class TrainPolicy:
                 if not candidates:
                     break
                 legal_actions = tuple(action for _, action in candidates)
-                chosen, visits = self.data_collector.select_action(state, legal_actions)
+                chosen, visits = collector.select_action(state, legal_actions)
                 chosen_index = legal_actions.index(chosen)
 
                 encoded_observation = encode(state, self.schema)
@@ -302,6 +330,12 @@ class TrainPolicy:
                 )
             )
         return finalized, winner_side, steps
+
+
+def _bind_active_handle(collector: Policy, game_id: GameHandle) -> None:
+    set_active_handle = getattr(collector, "set_active_handle", None)
+    if callable(set_active_handle):
+        set_active_handle(game_id)
 
 
 def seed_everything(seed: int) -> None:
