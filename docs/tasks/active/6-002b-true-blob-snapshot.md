@@ -292,3 +292,84 @@ to inherit the rng state correctly — the relevant tests were updated.
    cost; the partial revert here showed +1-2 ms p99.
 3. **Then flip the default `snapshot_mode` to `blob`** in `engine-bridge` + `headless_engine`
    per the original task spec, and update `docs/status.md`.
+
+## Implementation Notes (continuation 2026-05-09 13:00 UTC →)
+
+### Closure-binding BFS bugfix
+
+`_findOwnerByMethodGlobally` was greedily preferring non-Game candidates across BFS layers,
+which caused `() => this.beginRound()` (whose lexical `this` is the Game) to bind to a Player
+instance found at depth 3. Fixed by stopping at the first BFS layer with any match, returning
+the non-Game owner if present, else the Game owner. Net effect: the SimpleStep that
+queues round-end / round-begin transitions now binds correctly to the Game instance.
+
+### Card-ability rebuild patches old instances in-place
+
+The earlier rebuild rolled `card.abilities.actions/reactions/keywordReactions` back to the
+saved (snapshot) arrays after running `card.setupAbilities()`, which left those arrays with
+stale GameAction instances whose `propertyFactory` (and other captured-variable closures) were
+broken. Replacing the arrays wholesale with the freshly-built ones broke other invariants.
+
+The new approach (`_patchAbilityShallow`) keeps the old ability instances (so any external
+references — pipeline contexts, currentAbility, etc. — still resolve) but copies over each
+fresh ability's:
+
+- function fields (one-shot closures like `useCondition`, `condition`, `match`, `effect`),
+- plain-object children (`when`, `then`, `properties`, `target`) via `_copyPlainObjectClosures`,
+- and class-instance fields used by the runtime: `gameAction`, `effect`, `cost`, `target`,
+  `targets` (these may be arrays of GameAction or single GameAction instances; we replace
+  wholesale because GameAction state is too entangled to deep-copy meaningfully).
+
+After patching, `_reregisterEvents` clears each old TriggeredAbility's `events = null` and
+calls `registerEvents()` so the OLD TA registers fresh handlers on `game._events`. The fresh
+TAs created by `setupAbilities` had auto-registered themselves; we call `unregisterEvents()`
+on them first so the game ends up with exactly one set of handlers (from the old TAs, post-
+patch).
+
+### Test results @ 2026-05-09 14:00 UTC
+
+**Node unit suite (`node/test/unit/bridge/blob-snapshot.test.js`):**
+- ✅ 16 / 16 passing (up from 14 / 16). All round-trip + cross-path follow-up + parity
+  no-followup + wall-time benchmark green.
+
+**Node integration parity suite (`node/test/integration/bridge/snapshot-mode-parity.test.js`):**
+- ✅ 1 / 5 passing (game 0 with seed=1000). Up from 0/5.
+- ❌ 4 / 5 failing (games 1, 2, 3, 4) — all derive from a single remaining limitation:
+  HandlerMenuPrompt closures with **captured outer-scope variables** (e.g.
+  `() => { let context = action.createContext(player); this.game.resolveAbility(context); }`
+  in `card.use()` captures `action`, `player`, `ignoreHouse`). The reeval factory in
+  `_reevalClosure` only injects classes + EVENTS + game/`_` into scope; identifiers the
+  closure captures from the surrounding `card.use()` invocation are unresolvable, so the
+  reeval'd function throws `propertyFactory is not defined` /
+  `cardCondition is not defined` / similar, which the engine catches and treats as a no-op.
+  Net effect: the player's "Play this creature / Discard / Cancel" handler is silently
+  inert, so the action sequence diverges from replay.
+
+**Node wall-time benchmark:**
+- ✅ p99 < 50 ms at depth 500 (still green after the additional patching pass).
+
+**Python integration suite:**
+- ✅ 5 / 5 passing.
+
+**Python unit suite:**
+- ✅ 422 / 422 passing.
+
+### Final remaining work
+
+The 4 parity-mode failures all share one cause: prompt handlers that close over runtime
+variables. Two viable resolutions, both deferred:
+
+- **Re-queue the prompt at restore.** When the restore pipeline contains an active
+  `HandlerMenuPrompt` whose handlers can't be reconstructed, walk back through the
+  generating step (e.g. `ActionWindow.use()` for the Play/Discard/Cancel prompt) and re-call
+  the queueing logic so the prompt is recreated with live closures. Requires a stable hook
+  in keyteki for "what step queued this prompt" — could be set on a custom field at queue
+  time via a thin monkey-patch on `game.promptWithHandlerMenu`.
+- **Drop the active prompt and re-derive.** Skip restoring HandlerMenuPrompt instances and
+  let the next legal-action enumeration trigger card.use() / phase logic from scratch. Less
+  exact but simpler.
+
+These are both invasive enough to warrant a separate task. For now, the blob-snapshot path
+is correct for the *steady-state* case (no active interactive prompt at snapshot time) which
+is the dominant case for MCTS rollout snapshots — search-time snapshots are typically taken
+between actions, not mid-prompt.

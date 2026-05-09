@@ -381,6 +381,7 @@ function _rebuildSingleCardAbilities(card) {
         tpl && Array.isArray(tpl.ref) ? tpl.ref : []
     );
 
+    const savedAbilities = card.abilities;
     card.abilities = {
         actions: [],
         reactions: [],
@@ -389,41 +390,156 @@ function _rebuildSingleCardAbilities(card) {
         keywordPersistentEffects: []
     };
 
+    const oldActions = Array.isArray(savedAbilities.actions) ? savedAbilities.actions : [];
+    const oldReactions = Array.isArray(savedAbilities.reactions) ? savedAbilities.reactions : [];
+    const oldKeywordReactions = Array.isArray(savedAbilities.keywordReactions)
+        ? savedAbilities.keywordReactions
+        : [];
+
+    let setupOk = true;
     try {
         card.setupAbilities();
     } catch (_e) {
-        card.abilities.persistentEffects = oldPersistent;
-        card.abilities.keywordPersistentEffects = oldKeywordPersistent;
+        setupOk = false;
+    }
+
+    if (!setupOk) {
+        card.abilities = savedAbilities;
         return;
     }
 
-    const newPersistent = card.abilities.persistentEffects;
-    for (let i = 0; i < Math.min(oldRefsPersistent.length, newPersistent.length); i += 1) {
+    const freshPersistent = card.abilities.persistentEffects.slice();
+    const freshKeywordPersistent = card.abilities.keywordPersistentEffects.slice();
+    const freshActions = card.abilities.actions.slice();
+    const freshReactions = card.abilities.reactions.slice();
+    const freshKeywordReactions = card.abilities.keywordReactions.slice();
+
+    for (const reaction of freshReactions.concat(freshKeywordReactions)) {
+        if (reaction && typeof reaction.unregisterEvents === 'function') {
+            try {
+                reaction.unregisterEvents();
+            } catch (_e) {
+                // ignore
+            }
+        }
+    }
+
+    card.abilities = savedAbilities;
+
+    _patchAbilityShallow(oldActions, freshActions);
+    _patchAbilityShallow(oldReactions, freshReactions);
+    _patchAbilityShallow(oldKeywordReactions, freshKeywordReactions);
+    _reregisterEvents(oldReactions);
+    _reregisterEvents(oldKeywordReactions);
+
+    if (!setupOk) {
+        return;
+    }
+
+    for (let i = 0; i < Math.min(oldPersistent.length, freshPersistent.length); i += 1) {
+        _restoreTemplateClosures(oldPersistent[i], freshPersistent[i]);
         const refs = oldRefsPersistent[i];
-        const tpl = newPersistent[i];
+        const tpl = freshPersistent[i];
         if (refs.length === 0 || !tpl) {
             continue;
         }
-        tpl.ref = refs;
         for (const cardEffect of refs) {
             _patchCardEffectFromTemplate(cardEffect, tpl);
         }
     }
 
-    const newKeywordPersistent = card.abilities.keywordPersistentEffects;
     for (
         let i = 0;
-        i < Math.min(oldRefsKeywordPersistent.length, newKeywordPersistent.length);
+        i < Math.min(oldKeywordPersistent.length, freshKeywordPersistent.length);
         i += 1
     ) {
+        _restoreTemplateClosures(oldKeywordPersistent[i], freshKeywordPersistent[i]);
         const refs = oldRefsKeywordPersistent[i];
-        const tpl = newKeywordPersistent[i];
+        const tpl = freshKeywordPersistent[i];
         if (refs.length === 0 || !tpl) {
             continue;
         }
-        tpl.ref = refs;
         for (const cardEffect of refs) {
             _patchCardEffectFromTemplate(cardEffect, tpl);
+        }
+    }
+}
+
+function _restoreTemplateClosures(oldTpl, freshTpl) {
+    if (!oldTpl || !freshTpl || typeof oldTpl !== 'object' || typeof freshTpl !== 'object') {
+        return;
+    }
+    for (const key of Object.keys(freshTpl)) {
+        const v = freshTpl[key];
+        if (typeof v === 'function') {
+            oldTpl[key] = v;
+        } else if (Array.isArray(v) && v.every((x) => typeof x === 'function')) {
+            oldTpl[key] = v.slice();
+        }
+    }
+}
+
+function _patchAbilityShallow(oldList, freshList) {
+    if (!Array.isArray(oldList) || !Array.isArray(freshList)) {
+        return;
+    }
+    const limit = Math.min(oldList.length, freshList.length);
+    for (let i = 0; i < limit; i += 1) {
+        const oldA = oldList[i];
+        const freshA = freshList[i];
+        if (!oldA || !freshA || typeof oldA !== 'object' || typeof freshA !== 'object') {
+            continue;
+        }
+        for (const key of Object.getOwnPropertyNames(freshA)) {
+            const freshVal = freshA[key];
+            if (typeof freshVal === 'function') {
+                oldA[key] = freshVal;
+            } else if (freshVal && typeof freshVal === 'object' && _isPlainObject(freshVal)) {
+                if (!oldA[key] || !_isPlainObject(oldA[key])) {
+                    oldA[key] = {};
+                }
+                _copyPlainObjectClosures(freshVal, oldA[key]);
+            } else if (
+                freshVal &&
+                typeof freshVal === 'object' &&
+                (key === 'gameAction' ||
+                    key === 'effect' ||
+                    key === 'cost' ||
+                    key === 'target' ||
+                    key === 'targets')
+            ) {
+                oldA[key] = freshVal;
+            }
+        }
+    }
+}
+
+function _copyPlainObjectClosures(src, dst) {
+    for (const key of Object.keys(src)) {
+        const v = src[key];
+        if (typeof v === 'function') {
+            dst[key] = v;
+        } else if (v && typeof v === 'object' && _isPlainObject(v)) {
+            if (!dst[key] || typeof dst[key] !== 'object') {
+                dst[key] = {};
+            }
+            _copyPlainObjectClosures(v, dst[key]);
+        }
+    }
+}
+
+function _reregisterEvents(abilities) {
+    if (!Array.isArray(abilities)) {
+        return;
+    }
+    for (const ability of abilities) {
+        if (!ability || typeof ability !== 'object') continue;
+        if (typeof ability.registerEvents !== 'function') continue;
+        ability.events = null;
+        try {
+            ability.registerEvents();
+        } catch (_e) {
+            // ignore
         }
     }
 }
@@ -533,16 +649,15 @@ function _pickClosureThis(bearer, meta, referrers) {
 
 function _findOwnerByMethodGlobally(bearer, methodName, referrers) {
     const visited = new Set();
-    const queue = [bearer];
-    let bestNonGame = null;
-    let bestGame = null;
+    let frontier = [bearer];
     let depth = 0;
     const maxDepth = 4;
 
-    while (queue.length > 0 && depth < maxDepth) {
-        const layer = queue.length;
-        for (let i = 0; i < layer; i += 1) {
-            const cur = queue.shift();
+    while (frontier.length > 0 && depth < maxDepth) {
+        const nextFrontier = [];
+        let bestNonGame = null;
+        let bestGame = null;
+        for (const cur of frontier) {
             if (visited.has(cur)) {
                 continue;
             }
@@ -564,16 +679,20 @@ function _findOwnerByMethodGlobally(bearer, methodName, referrers) {
                         bestGame = owner;
                     }
                 }
-                queue.push(owner);
+                nextFrontier.push(owner);
             }
         }
         if (bestNonGame) {
             return bestNonGame;
         }
+        if (bestGame) {
+            return bestGame;
+        }
+        frontier = nextFrontier;
         depth += 1;
     }
 
-    return bestNonGame || bestGame || null;
+    return null;
 }
 
 function _buildReferrerIndex(realized) {

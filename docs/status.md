@@ -1,5 +1,5 @@
 ---
-updated: 2026-05-09T11:56:00Z
+updated: 2026-05-09T14:37:00Z
 mode: BUILD
 phase: 6
 ---
@@ -7,37 +7,37 @@ phase: 6
 ## Current State
 
 **Mode:** BUILD
-**Active task:** 6-002b true-blob snapshot — closure rebinding + per-engine RNG landed; **14/16 node unit + 5/5 python integration tests passing**; remaining 2 unit + 5 parity-integration failures share a single architectural cause (plain-object closure capture for prompt handlers)
+**Active task:** 6-002b true-blob snapshot — closure rebinding, per-engine RNG, and ability-shallow-patching landed; **16/16 node unit + 1/5 parity integration + 5/5 python integration tests passing**; remaining 4 parity-integration failures share a single cause (HandlerMenuPrompt closures with captured outer-scope variables — runtime context unrecoverable from snapshot)
 **Tasks in review:** none
 **Phase:** 6 of 11 — MCTS + AlphaZero
 **PRD status:** Approved (REQ-021 added 2026-05-06)
-**Architecture status:** Approved (ADR-010 needs minor amendment — closure barrier confirmed but partially addressable)
-**Branch tip:** `feat/phase-6-search-time-game-model` at `3484726` (work-in-progress; awaiting commit of this session)
+**Architecture status:** Approved (ADR-010 needs minor amendment — closure barrier confirmed but largely addressable)
+**Branch tip:** `feat/phase-6-search-time-game-model` at `9bce8db` (work-in-progress; awaiting commit of this session)
 
 ## Resume Here
 
-Read **`docs/tasks/active/6-002b-true-blob-snapshot.md`** — the new
-"Implementation Notes (continuation 2026-05-09 08:00 UTC →)" section has the full progress log,
-test result tables, and the next-session punch list (plain-object closure capture for prompt
-handlers, then flip default `snapshot_mode` to `blob`).
+Read **`docs/tasks/active/6-002b-true-blob-snapshot.md`** — the
+"Implementation Notes (continuation 2026-05-09 13:00 UTC →)" section has the full progress
+log, test result tables, and the final remaining-work punch list.
 
-Quick summary of this session's gains:
+Quick summary of this session's gains (since `9bce8db`):
 
-1. **Smarter ownership map** for `() => this.method()` closures — walks the realized graph to
-   find an instance that has the method on its prototype and references the bearer. Fixes the
-   `this.endPhase is not a function` crashes in cross-path follow-up tests.
-2. **Card abilities re-instantiation** (Option A from the prior session's recommendation) —
-   `_rebuildCardAbilities` resets `card.abilities` and re-runs `card.setupAbilities()` for
-   cards with active CardEffects, then patches each CardEffect's `condition`/`match` with the
-   freshly-constructed template's closures. Fixes the `card.hasKeyword(non-string)` crashes.
-3. **Per-engine `Math.random`** with rng state captured in the blob — each game-entry now
-   holds its own rng function; `applyAction` swaps `Math.random` for the duration. The blob
-   carries `rngState` so blob-restored games inherit the correct rng state (which previously
-   lived only in the engine's global). Fixes uuid-divergence between replay-restored and
-   blob-restored games when both share the global rng.
+1. **Closure-binding BFS bugfix** — `_findOwnerByMethodGlobally` now stops at the first BFS
+   layer that contains any owner with the method, returning the non-Game instance only when
+   one is present at that layer. Fixes the `() => this.beginRound()` SimpleStep getting
+   wrongly bound to a Player instance (which also has a `beginRound` method) instead of the
+   Game.
+2. **Shallow ability-patch** — instead of replacing `card.abilities.actions/reactions` with
+   freshly-built instances (which broke external references) or rolling them back to the
+   stale snapshot arrays (which left stale `propertyFactory`/etc.), the new
+   `_patchAbilityShallow` keeps the OLD ability instances and copies over each fresh
+   ability's function fields, plain-object children (`when`, `then`, `properties`,
+   `target`), and class-instance fields used by the runtime (`gameAction`, `effect`, `cost`,
+   `target`, `targets`). After patching, fresh TAs are unregistered from `game._events` and
+   the OLD TAs (now patched) are re-registered.
 
-Net test deltas: 13/16 → 14/16 unit; 4/5 → 5/5 python integration; wall-time benchmark still
-green at 50 ms p99.
+Net test deltas (since `9bce8db`): 14/16 → **16/16 unit**; 0/5 → **1/5 parity integration**;
+wall-time benchmark still green at 50 ms p99; python suites unchanged at 5/5 + 422/422.
 
 Quick pickup commands:
 
@@ -85,6 +85,8 @@ time) to disambiguate.
 
 | Decision | Rationale | Date |
 |---|---|---|
+| Shallow-patch old ability instances rather than replace | Replacing `card.abilities.actions/reactions` with fresh instances broke pipeline contexts holding old refs; rolling back to snapshot arrays left stale `propertyFactory` closures. Shallow-patching the old instances with fresh function fields, plain-object children, and runtime class-instance fields keeps identity stable while restoring functionality | 2026-05-09 |
+| Closure-binding BFS stops at first match layer | Prior heuristic preferred non-Game across all BFS layers, which bound `() => this.beginRound()` to Player (which also has beginRound) at depth 3 instead of Game at depth 2 | 2026-05-09 |
 | Per-engine `Math.random` with state in blob | Two engines sharing global rng caused uuid divergence in cross-path follow-up tests; per-game rng + `withSwappedRandom` isolates them; `rngState` in blob lets blob-restored games inherit the correct rng state | 2026-05-09 |
 | Option A: rebuild card abilities at restore | `card.setupAbilities()` regenerates the closures that `CardEffect.condition`/`match` need; freshly-constructed templates patch existing CardEffects; `_cardNeedsAbilityRebuild` skips cards with no active effects to keep p99 < 50 ms | 2026-05-09 |
 | Smarter closure ownership via referrer index | Replaced `_buildPipelineOwnershipMap` with a generic referrer index that walks the realized graph for each `() => this.method()` closure and prefers a non-Game instance that has the method AND references the bearer; fixes SimpleStep `this.endPhase`/`this.startPhase` errors | 2026-05-09 |
