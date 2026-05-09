@@ -1,6 +1,8 @@
 'use strict';
 
 const SCHEMA_VERSION = 1;
+const MODE_REPLAY = 'replay';
+const MODE_BLOB = 'blob';
 
 class SnapshotError extends Error {
     constructor(reason) {
@@ -27,6 +29,7 @@ function buildSnapshot(record) {
         throw new SnapshotError('record.actions must be an array');
     }
     return {
+        mode: MODE_REPLAY,
         schema: SCHEMA_VERSION,
         seed,
         sourceGameId: gameId,
@@ -55,12 +58,20 @@ function parseSnapshot(blob) {
         throw new SnapshotError('snapshot.actions must be an array');
     }
     return {
+        mode: blob.mode === MODE_BLOB ? MODE_BLOB : MODE_REPLAY,
         seed: blob.seed,
         sourceGameId: typeof blob.sourceGameId === 'string' ? blob.sourceGameId : null,
         deckA: blob.deckA.slice(),
         deckB: blob.deckB.slice(),
         actions: blob.actions.map(_freezeAction)
     };
+}
+
+function detectMode(blob) {
+    if (!blob || typeof blob !== 'object') {
+        return MODE_REPLAY;
+    }
+    return blob.mode === MODE_BLOB ? MODE_BLOB : MODE_REPLAY;
 }
 
 function _freezeAction(action) {
@@ -72,7 +83,10 @@ function _freezeAction(action) {
 
 module.exports = {
     SCHEMA_VERSION,
+    MODE_REPLAY,
+    MODE_BLOB,
     SnapshotError,
     buildSnapshot,
-    parseSnapshot
+    parseSnapshot,
+    detectMode
 };

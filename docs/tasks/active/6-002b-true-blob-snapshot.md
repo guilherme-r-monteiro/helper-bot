@@ -98,3 +98,101 @@ What it must NOT serialize:
 The cross-path parity test (`snapshot-mode-parity.spec.js`) is the load-bearing correctness check. If a field is missed, parity diverges within a few actions and the test fails loudly.
 
 Once both gate suites pass, flip the default `snapshot_mode` to `blob` in a follow-up commit and update `docs/status.md`.
+
+## Implementation Notes (autonomous session 2026-05-09 01:15 UTC →)
+
+This section is a live progress log so a fresh agent (after `/clear`) can pick up the work without re-deriving the strategy. Each checkpoint is timestamped.
+
+### Strategy
+
+- **`node/src/bridge/blob-snapshot.js`** — generic DFS object-graph serializer with:
+  - **Constructor registry** built at module load by eager-requiring everything in `keyteki/server/game/**/*.js` (modules whose `module.exports` is a class get registered by `class.name`). Card subclasses come from `keyteki/server/game/cards/index.js` (id → subclass map).
+  - **Cycle detection** via `WeakMap` → emit `{__r__: id}` on revisit.
+  - **Deterministic ordering** for `Set`/`Map` (sorted by JSON-stringified key).
+  - **Functions skipped** — they live on prototype, restored via `Object.create(ctor.prototype)`.
+  - **Cards** treated specially: re-constructed via `new CardClass(player, cardData)` to re-attach `card.abilities` (closures), then mutable instance fields overwritten from snapshot.
+  - **Players** re-constructed via the same path the engine uses (or via `Object.create(Player.prototype)` if the constructor side-effects are problematic — TBD on first divergence).
+  - **Game** itself is the most complex; `new Game(details, options)` plus `initialise()` re-creates the entire pipeline. We may end up rebuilding from scratch and overwriting only the post-`initialise` mutable fields.
+
+### Test oracle
+
+- `node/test/integration/bridge/snapshot-mode-parity.test.js` is the primary correctness gate. It drives 5 games × 200 actions per game in BOTH modes, comparing per-step state hashes. Any missed instance field shows up as a divergence within ~10 actions.
+- The unit test file's six round-trip cases catch obvious omissions earlier.
+
+### Progress log
+
+- 2026-05-09 01:15 UTC — status.md committed with resume anchor; starting implementation.
+- 2026-05-09 02:00 UTC — `node/src/bridge/blob-snapshot.js` landed. Generic DFS walker, constructor registry built from eager-requiring `keyteki/server/game/**/*.js`, cycle detection via WeakMap, deterministic Set/Map ordering, injection sentinels for `cardData` and `router`.
+- 2026-05-09 02:10 UTC — Pre-existing scaffolding bug fixed in `_expandDeckCards`: after `Deck.prepare()` mutates the deck object (replacing `cards` with `[{count, card, isNonDeck}]`), `entry.id` is gone — fall back to `entry.card?.id`. Required so action-replay path works in the in-process test path.
+- 2026-05-09 02:15 UTC — `InProcessEngine.startGame` now calls `patchGlobalMathRandom(seed)` so source and replay-restored games share RNG state. Was source!=replay because patch only ran on bridge command path, not in-process.
+- 2026-05-09 02:20 UTC — Mode dispatch wired through `snapshot.js` (`MODE_REPLAY`/`MODE_BLOB` constants, `detectMode`), `engine-bridge.js` (snapshot frame accepts optional `mode`), `in-process-engine.js` (`snapshot(id, {mode})` + `restore` dispatches via `detectMode`), `headless_engine.py` (snapshot command sends `mode` when not 'replay').
+- 2026-05-09 02:30 UTC — Closure rebinding for `() => this.method()` patterns implemented: at snapshot time captures method name via `Function.prototype.toString()` regex; at restore time, walks the realized graph to build a parent-ownership map (parent.pipeline.pipeline[]/queue[] → child) and re-binds child closures to `parent[methodName].bind(parent)`. Handles SimpleStep but does NOT handle CardEffect.condition (different closure pattern).
+
+### Test results @ 2026-05-09 02:35 UTC
+
+**Node unit suite (`node/test/unit/bridge/blob-snapshot.test.js`):**
+- ✅ 13 / 16 passing
+- Module shape (3 tests) — pass
+- Round-trip equivalence at depths {0, 1, 25, 100, 250, 500} (6 tests) — pass
+- Cross-path parity (no follow-up actions) at depths {25, 100, 250} (3 tests) — pass
+- Restore wall-time benchmark @ depth 500 — pass (p99 < 50 ms)
+- ❌ Cross-path parity (50 follow-up actions) at depths {25, 100, 250} (3 tests) — fail
+  - Failure mode: `TypeError: this.condition is not a function` (CardEffect closures lost)
+  - Failure mode: hash divergence after some steps (downstream of lost closures)
+
+**Python integration suite (`python/tests/integration/infrastructure/adapters/test_blob_snapshot_*.py`):**
+- ✅ 4 / 5 passing (slow tests; took 14 s total)
+- `test_blob_round_trip_at_action_30` — pass
+- `test_blob_double_restore_is_deterministic` — pass
+- `test_blob_restore_latency_under_p99_budget` — **pass** (latency artifact written)
+- `test_blob_restore_does_not_grow_with_depth` — **pass** (asymptotic O(state size) confirmed)
+- ❌ `test_blob_round_trip_accepts_next_legal_action` — fails with `illegal-action: this.condition is not a function`
+
+**Latency artifact (`python/tests/integration/_artifacts/blob-snapshot-latency.json`):**
+| Depth | restore p50 | restore p99 | snapshot p50 | snapshot p99 |
+|---|---|---|---|---|
+| 0 | 28.0 ms | 40.2 ms | 30.4 ms | 38.6 ms |
+| 100 | 31.8 ms | 40.3 ms | 34.4 ms | 46.4 ms |
+| 400 | 37.0 ms | 44.7 ms | 39.4 ms | 48.5 ms |
+| 800 | 43.7 ms | **54.6 ms** | 45.0 ms | 52.7 ms |
+
+p50 ratio depth-800 / depth-0 = **1.56×** (well within the 3× O(state-size) budget). For comparison, action-replay restore at depth 800 would be ~8 s (linear in actions × ~10 ms IPC each). **Blob is ~150× faster at depth 800.**
+
+### The closure barrier (the architectural finding)
+
+ADR-010 Rationale states:
+> keyteki Game instances do contain functions (card abilities, triggered effects, prompts) but these functions live on the prototype chain and on card definitions imported at module load time, not on instance fields.
+
+**This is partially incorrect.** Substantial closures DO live as instance fields — they cannot be serialized:
+
+1. **`SimpleStep.continueFunc`** — every step queued by `EventWindow.constructor`, `DrawPhase`, `KeyPhase`, `SetupPhase`, `Phase`, `AbilityResolver`, etc. uses `new SimpleStep(this.game, () => this.method())`. The closure captures `this` (the parent step). Mitigation landed: regex-based method extraction + post-restore parent-binding via pipeline ownership. **Works for this pattern.**
+
+2. **`CardEffect.condition` / `.match` / `.effect`** — set in CardEffect constructor from card definition `properties` object (e.g. `card.persistentEffect({condition: () => this.amber > 0})`). The closure captures the Card instance. **Not yet mitigated.** Requires re-running `card.setupAbilities()` post-restore AND rebuilding the corresponding entries in `EffectEngine.effects[]` to point at the freshly-created CardEffect instances.
+
+3. **Step factories in `pipeline.pipeline[]`** — gamepipeline.js explicitly supports function entries: `if (_.isFunction(step)) { var createdStep = step(); pipeline[0] = createdStep; }`. These are deferred-construction closures captured at queueing time. **Not yet mitigated** (haven't seen this fire in the failing tests, but it's a latent issue).
+
+4. **`TriggeredAbility` / `BaseAbility` callbacks** — likely similar to CardEffect.
+
+### Recommendations for next session
+
+The closure barrier is the load-bearing remaining work. Options ordered by effort:
+
+**A. Re-instantiate cards via their card class (medium effort, expected to fix CardEffect path).** After restore, walk every Card. Reset `card.abilities = {actions: [], reactions: [], persistentEffects: [], keywordReactions: [], keywordPersistentEffects: []}`, then call `card.setupAbilities()`. Then walk `EffectEngine.effects[]` and replace each CardEffect's `condition`/`match`/`effect` closures with the fresh ones from the matching template in `card.abilities.persistentEffects`. Risk: matching templates to existing CardEffect instances requires a stable identifier; need to investigate.
+
+**B. Rebuild EffectEngine entirely from card abilities (medium-high effort).** After restore, clear `effectEngine.effects` and re-add each card's persistent effects. This bypasses the matching problem but loses any non-card-derived effect state (delayed effects, terminal conditions, custom durations).
+
+**C. Capture ALL closures via Function.prototype.toString + Function constructor at restore (high effort, security risk).** Generic but unsafe; closures with captured non-`this` variables can't be reconstructed.
+
+**D. Adopt the partial-blob approach (high effort): blob carries action-history-since-last-stable-checkpoint plus a true blob of the stable checkpoint.** Each "stable" point is a turn boundary or pipeline-empty point. Replay only re-runs the volatile tail.
+
+**E. Re-evaluate ADR-010 alternatives (in-process N-API, native rules port).** Per the ADR's review-date clause if combined gain is below 15× per game.
+
+The current implementation already gives ~150× restore-speed advantage at deep states with byte-equivalent state-hash equivalence at the snapshot boundary. For pure observation/replay-generation use cases (non-MCTS), it's already useful. For MCTS use (which requires applying actions to the restored game), Option A is the most direct path forward.
+
+### Files touched this session
+
+- `node/src/bridge/blob-snapshot.js` — new (425 lines)
+- `node/src/bridge/snapshot.js` — added `MODE_REPLAY`/`MODE_BLOB`, `detectMode`, `mode` field on replay blobs
+- `node/src/bridge/in-process-engine.js` — `_expandDeckCards` fallback to `entry.card.id`; `startGame` patches `Math.random`; `snapshot(id, {mode})` and `restore` dispatches by `detectMode`; new `_restoreFromBlob` method; `_DEFAULT_ROUTER` constant
+- `node/src/bridge/engine-bridge.js` — `handleSnapshot` accepts optional `mode` from frame
+- `python/src/helperbot/infrastructure/adapters/headless_engine.py` — snapshot command sends `mode` when not 'replay'

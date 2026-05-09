@@ -186,7 +186,9 @@ class HeadlessEngineAdapter:
 
     def snapshot(self, handle: GameHandle) -> bytes:
         proc = self._require_proc()
-        frame = {"command": "snapshot", "game_id": handle}
+        frame: dict[str, Any] = {"command": "snapshot", "game_id": handle}
+        if self._snapshot_mode != "replay":
+            frame["mode"] = self._snapshot_mode
         proc.write_line(emit_frame(frame).rstrip("\n"))
         response = self._await_event(proc, expected={"snapshot_taken"}, game_id=handle)
         blob = response.get("blob")

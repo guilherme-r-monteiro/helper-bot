@@ -1,0 +1,42 @@
+{
+  "depths": [
+    0,
+    100,
+    400,
+    800
+  ],
+  "p99_budget_ms": 100.0,
+  "results": {
+    "0": {
+      "n_samples": 30,
+      "restore_p50_ms": 28.03612199932104,
+      "restore_p99_ms": 40.189905997976894,
+      "snapshot_p50_ms": 30.351206001796527,
+      "snapshot_p99_ms": 38.629675000265706
+    },
+    "100": {
+      "n_samples": 30,
+      "restore_p50_ms": 31.782166002813028,
+      "restore_p99_ms": 40.290920002007624,
+      "snapshot_p50_ms": 34.37502299857442,
+      "snapshot_p99_ms": 46.41830699983984
+    },
+    "400": {
+      "n_samples": 30,
+      "restore_p50_ms": 37.03304900045623,
+      "restore_p99_ms": 44.704497002385324,
+      "snapshot_p50_ms": 39.378385998134036,
+      "snapshot_p99_ms": 48.45729899898288
+    },
+    "800": {
+      "n_samples": 30,
+      "restore_p50_ms": 43.745691000367515,
+      "restore_p99_ms": 54.59983300170279,
+      "snapshot_p50_ms": 45.03410599863855,
+      "snapshot_p99_ms": 52.71739000090747
+    }
+  },
+  "schema": 1,
+  "snapshot_mode": "blob",
+  "trials_per_depth": 30
+}

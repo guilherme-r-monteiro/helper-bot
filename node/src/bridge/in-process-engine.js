@@ -37,10 +37,25 @@ const { patchGlobalMathRandom } = require('./_seeded-random.js');
 const KEYTEKI_ROOT = path.resolve(__dirname, '..', '..', '..', 'keyteki');
 const Game = require(path.join(KEYTEKI_ROOT, 'server', 'game', 'game.js'));
 const Settings = require(path.join(KEYTEKI_ROOT, 'server', 'settings.js'));
-const { buildSnapshot, parseSnapshot } = require('./snapshot.js');
+const {
+    buildSnapshot,
+    parseSnapshot,
+    detectMode,
+    MODE_BLOB,
+    MODE_REPLAY
+} = require('./snapshot.js');
+const { buildBlobSnapshot, restoreFromBlob } = require('./blob-snapshot.js');
 
 const PLAYER_ONE = 'player1';
 const PLAYER_TWO = 'player2';
+
+const _DEFAULT_ROUTER = {
+    gameWon: () => {},
+    playerLeft: () => {},
+    handleError: (_game, error) => {
+        throw error;
+    }
+};
 const WAITING_TITLE = 'waiting for opponent to take an action or pass';
 const ACTION_WINDOW_TITLE = 'choose a card to play, discard or use';
 
@@ -65,6 +80,8 @@ class InProcessEngine {
         if (this._games.has(id)) {
             throw new Error(`gameId already in use: ${id}`);
         }
+
+        patchGlobalMathRandom(seed);
 
         const router = {
             gameWon: () => {},
@@ -180,8 +197,17 @@ class InProcessEngine {
         };
     }
 
-    snapshot(gameId) {
+    snapshot(gameId, options = {}) {
         const entry = this._requireGame(gameId);
+        const mode = options && options.mode === MODE_BLOB ? MODE_BLOB : MODE_REPLAY;
+        if (mode === MODE_BLOB) {
+            const blob = buildBlobSnapshot(entry.game);
+            blob.sourceGameId = gameId;
+            blob.seed = entry.seed;
+            blob.deckA = entry.deckA.slice();
+            blob.deckB = entry.deckB.slice();
+            return blob;
+        }
         return buildSnapshot({
             seed: entry.seed,
             gameId,
@@ -192,6 +218,14 @@ class InProcessEngine {
     }
 
     restore(blob, newGameId) {
+        const mode = detectMode(blob);
+        if (mode === MODE_BLOB) {
+            return this._restoreFromBlob(blob, newGameId);
+        }
+        return this._restoreViaReplay(blob, newGameId);
+    }
+
+    _restoreViaReplay(blob, newGameId) {
         const parsed = parseSnapshot(blob);
         const targetId =
             typeof newGameId === 'string' && newGameId.length > 0
@@ -224,6 +258,49 @@ class InProcessEngine {
             legalActions: lastLegal,
             terminal,
             replayedActions: parsed.actions.length
+        };
+    }
+
+    _restoreFromBlob(blob, newGameId) {
+        const sourceGameId = typeof blob.sourceGameId === 'string' ? blob.sourceGameId : 'restored';
+        const targetId =
+            typeof newGameId === 'string' && newGameId.length > 0
+                ? newGameId
+                : `${sourceGameId}-r${this._restoreCounter()}`;
+        if (this._games.has(targetId)) {
+            throw new Error(`gameId already in use: ${targetId}`);
+        }
+
+        const restoredGame = restoreFromBlob(blob, {
+            cardData: this._cardData,
+            router: _DEFAULT_ROUTER,
+            gameId: targetId
+        });
+
+        const seed = Number.isInteger(blob.seed) ? blob.seed : 0;
+        this._games.set(targetId, {
+            game: restoredGame,
+            seed,
+            deckA: Array.isArray(blob.deckA) ? blob.deckA.slice() : [],
+            deckB: Array.isArray(blob.deckB) ? blob.deckB.slice() : [],
+            actions: []
+        });
+
+        const lastState = this._summarizeState(restoredGame);
+        const lastLegal = this._enumerateLegalActions(restoredGame);
+        const terminal = restoredGame.winner
+            ? {
+                  winner: restoredGame.winner.name,
+                  reason: restoredGame.winReason || null
+              }
+            : null;
+
+        return {
+            gameId: targetId,
+            initialState: lastState,
+            legalActions: lastLegal,
+            terminal,
+            replayedActions: 0
         };
     }
 
@@ -390,8 +467,16 @@ function _expandDeckCards(deck) {
     }
     const expanded = [];
     for (const entry of deck.cards) {
-        const id = entry && entry.id;
-        const count = entry && Number.isInteger(entry.count) ? entry.count : 1;
+        if (!entry) {
+            continue;
+        }
+        const id =
+            typeof entry.id === 'string'
+                ? entry.id
+                : entry.card && typeof entry.card.id === 'string'
+                  ? entry.card.id
+                  : null;
+        const count = Number.isInteger(entry.count) ? entry.count : 1;
         if (typeof id !== 'string') {
             continue;
         }

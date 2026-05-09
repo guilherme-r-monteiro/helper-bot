@@ -80,7 +80,8 @@ function handleSnapshot(engine, frame) {
         return;
     }
     try {
-        const blob = engine.snapshot(frame.game_id);
+        const mode = typeof frame.mode === 'string' ? frame.mode : undefined;
+        const blob = engine.snapshot(frame.game_id, mode ? { mode } : undefined);
         writeFrame({
             event: EVENTS.SNAPSHOT_TAKEN,
             game_id: frame.game_id,
