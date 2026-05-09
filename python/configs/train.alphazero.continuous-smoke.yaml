@@ -9,9 +9,9 @@ device: auto
 
 data_collector: mcts
 mcts:
-  simulations: 16
+  simulations: 4
   c_puct: 1.5
-  batch_size: 8
+  batch_size: 1
 
 workers:
   count: 2
@@ -19,13 +19,13 @@ workers:
 replay_capacity: 20000
 shutdown_timeout_seconds: 30
 max_total_train_steps: 0
-max_wall_time_seconds: 1800
+max_wall_time_seconds: 1500
 
 eval:
-  games: 8
+  games: 4
   threshold: 0.55
-  min_games: 4
-  interval_steps: 50
+  min_games: 2
+  interval_steps: 25
   opponent: heuristic
 
 network:
