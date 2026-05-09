@@ -11,10 +11,12 @@ const {
     isApplyActionCommand,
     isCloseGameCommand,
     isSnapshotCommand,
-    isRestoreCommand
+    isRestoreCommand,
+    isScrubSnapshotCommand
 } = require('./messages.js');
 const { InProcessEngine } = require('./in-process-engine.js');
 const { loadCardsByCode, archonDeckFromCardIds } = require('./_card-data.js');
+const { scrubBlob, DeterminizationScrubError } = require('./blob-determinization.js');
 
 const ERROR_CODES = Object.freeze({
     BAD_FRAME: 'bad-frame',
@@ -141,6 +143,27 @@ function handleApplyAction(engine, frame) {
     }
 }
 
+function handleScrubSnapshot(_engine, frame) {
+    if (!isScrubSnapshotCommand(frame)) {
+        emitError(ERROR_CODES.BAD_FRAME, 'invalid scrub_snapshot frame', {
+            game_id: frame.game_id
+        });
+        return;
+    }
+    try {
+        const scrubbed = scrubBlob(frame.blob, frame.determinization);
+        writeFrame({
+            event: EVENTS.SNAPSHOT_SCRUBBED,
+            game_id: frame.game_id || null,
+            blob: scrubbed
+        });
+    } catch (err) {
+        const code =
+            err instanceof DeterminizationScrubError ? ERROR_CODES.BAD_FRAME : ERROR_CODES.INTERNAL;
+        emitError(code, err.message || String(err), { game_id: frame.game_id || null });
+    }
+}
+
 function handleCloseGame(engine, frame) {
     if (!isCloseGameCommand(frame)) {
         emitError(ERROR_CODES.BAD_FRAME, 'invalid close_game frame', { game_id: frame.game_id });
@@ -180,6 +203,9 @@ function dispatch(engine, cardData, line) {
             break;
         case COMMANDS.RESTORE:
             handleRestore(engine, frame);
+            break;
+        case COMMANDS.SCRUB_SNAPSHOT:
+            handleScrubSnapshot(engine, frame);
             break;
         default:
             emitError(ERROR_CODES.UNKNOWN_COMMAND, `unknown command: ${String(frame.command)}`, {

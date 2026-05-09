@@ -195,6 +195,39 @@ class HeadlessEngineAdapter:
             raise GameAbortedError("malformed-event", "snapshot_taken missing 'blob' object")
         return json.dumps(blob, separators=(",", ":"), sort_keys=True).encode("utf-8")
 
+    def scrub_snapshot(self, blob: bytes, determinization: dict[str, Any]) -> bytes:
+        if self._closed:
+            raise RuntimeError("HeadlessEngineAdapter is closed")
+        proc = self._require_proc()
+        try:
+            decoded = json.loads(blob.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+            raise ValueError(f"snapshot blob is not valid JSON UTF-8: {exc}") from exc
+        if not isinstance(decoded, dict):
+            raise ValueError("snapshot blob must decode to a JSON object")
+        if not isinstance(determinization, dict) or not isinstance(
+            determinization.get("players"), list
+        ):
+            raise ValueError("determinization must be a dict with a 'players' list")
+
+        request_id = f"scrub-{uuid.uuid4().hex[:8]}"
+        frame = {
+            "command": "scrub_snapshot",
+            "game_id": request_id,
+            "blob": decoded,
+            "determinization": determinization,
+        }
+        proc.write_line(emit_frame(frame).rstrip("\n"))
+        response = self._await_event(
+            proc,
+            expected={"snapshot_scrubbed"},
+            game_id=request_id,
+        )
+        scrubbed = response.get("blob")
+        if not isinstance(scrubbed, dict):
+            raise GameAbortedError("malformed-event", "snapshot_scrubbed missing 'blob' object")
+        return json.dumps(scrubbed, separators=(",", ":"), sort_keys=True).encode("utf-8")
+
     def restore(
         self,
         blob: bytes,

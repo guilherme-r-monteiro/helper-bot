@@ -1,7 +1,7 @@
 ---
 id: 6-009b
 title: Blob determinization scrubber — install a sampled hidden state into a snapshot
-status: backlog
+status: review
 phase: 6
 prd-ref: REQ-004, REQ-021
 created: 2026-05-09
@@ -98,3 +98,50 @@ The scrubber must be careful about:
 Implementation should reuse the closure-capture / ability-rebuild scaffolding already
 in `blob-snapshot.js`. The scrubber is a transformation pass over an existing blob,
 not a new serializer.
+
+## Implementation Summary (2026-05-09)
+
+**Strategy used: pure permutation of existing Card instances.**
+
+Rather than re-class or rebuild card abilities, the v1 scrubber observes that the
+multiset of card-ids in opponent-hidden zones (hand ∪ deck) is invariant for a given
+snapshot — only the *positions* are unknown. So `scrubBlob` permutes the existing
+Card-Instance refs across hand/deck slots to match the prescribed `DeterminizedZones`,
+mutating only the per-card `location` field. No re-classing, no ability rebuild. This
+avoids the entire closure / ability-registration hazard that 6-002b had to solve and
+runs in ~1 ms p99 well under the 30 ms budget.
+
+Failure mode: if the determinization specifies a card-id not in the player's
+hidden-pool multiset (e.g. an inconsistent sample), `scrubBlob` throws
+`DeterminizationScrubError`. The Python sampler's consistency contract guarantees
+this won't fire for samples derived from `extract_observed_facts`.
+
+**Files added:**
+- `node/src/bridge/blob-determinization.js` — `extractObservedFacts`, `scrubBlob`.
+- `node/src/bridge/messages.js` — `SCRUB_SNAPSHOT` command + `SNAPSHOT_SCRUBBED` event.
+- `node/src/bridge/engine-bridge.js` — `handleScrubSnapshot` dispatch.
+- `node/test/unit/bridge/blob-determinization.test.js` — 10 unit tests.
+- `python/src/helperbot/infrastructure/policies/_determinization_bridge.py` —
+  `extract_observed_facts` (Python port for hot-path use), `constraints_from_observed_facts`,
+  `determinization_to_wire`.
+- `python/src/helperbot/infrastructure/adapters/headless_engine.py` — `scrub_snapshot`.
+- `python/tests/unit/infrastructure/policies/test_determinization_bridge.py` — 7 unit tests.
+- `python/tests/integration/infrastructure/adapters/test_blob_scrub.py` — 3 slow integration tests.
+
+**Test results at closeout:**
+- Node: 74/74 (was 64 → +10).
+- Python unit: 446/446 (was 439 → +7).
+- Python slow integration: 8/8 (was 5 → +3).
+- Import-linter contracts: 2/2 kept.
+
+**Acceptance bars met:**
+- Identity scrub preserves visible state byte-for-byte (verified via `extract_observed_facts` round-trip).
+- Permuted scrub: prescribed cardIds appear at prescribed positions in hand/deck.
+- 25-action no-throw post-scrub-restore: passes.
+- `scrubBlob` p99 < 30 ms: actual ~1 ms.
+- `scrub_snapshot` end-to-end (incl. IPC) p99 < 100 ms: actual ~25 ms.
+- `extract_observed_facts` → `constraints_from_zone_sizes` → `sample_determinization` round-trip preserves visible sizes.
+
+**Deferred to 6-009c/d:** runtime non-cheating audit (the scrubber doesn't enforce
+that callers only project hidden info from their own perspective — that's the policy
+layer's job).
