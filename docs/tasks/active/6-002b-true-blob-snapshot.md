@@ -127,6 +127,19 @@ This section is a live progress log so a fresh agent (after `/clear`) can pick u
 - 2026-05-09 02:15 UTC — `InProcessEngine.startGame` now calls `patchGlobalMathRandom(seed)` so source and replay-restored games share RNG state. Was source!=replay because patch only ran on bridge command path, not in-process.
 - 2026-05-09 02:20 UTC — Mode dispatch wired through `snapshot.js` (`MODE_REPLAY`/`MODE_BLOB` constants, `detectMode`), `engine-bridge.js` (snapshot frame accepts optional `mode`), `in-process-engine.js` (`snapshot(id, {mode})` + `restore` dispatches via `detectMode`), `headless_engine.py` (snapshot command sends `mode` when not 'replay').
 - 2026-05-09 02:30 UTC — Closure rebinding for `() => this.method()` patterns implemented: at snapshot time captures method name via `Function.prototype.toString()` regex; at restore time, walks the realized graph to build a parent-ownership map (parent.pipeline.pipeline[]/queue[] → child) and re-binds child closures to `parent[methodName].bind(parent)`. Handles SimpleStep but does NOT handle CardEffect.condition (different closure pattern).
+- 2026-05-09 02:35 UTC — Generalized closure capture: any function whose toString matches arrow or `function` keyword has its source recorded; at restore time `_reevalClosure(src, this)` uses `new Function('return ' + src).call(bearer)` (the IIFE pattern works for arrows that capture `this`). `_pickClosureThis` heuristic picks the right `this` by class shape: pipeline owner > bearer.source (for Effect) > bearer.card (for Ability) > bearer.
+- 2026-05-09 02:38 UTC — Found that eager-loading every keyteki `.js` file at module import broke the engine (some require order side-effect, exact cause unknown). Disabled. Walker now registers classes lazily during the snapshot walk; works for in-process restore. For cross-process restore, call `eagerLoadKeytekiClasses()` explicitly first.
+- 2026-05-09 02:40 UTC — Free-variable injection for re-eval: `_buildReevalScope` pre-populates the registry classes + EVENTS + underscore so closures referencing `game`, `EVENTS`, `CardEffect`, etc. as bare identifiers can re-eval. Cache invalidated on every `registerClass` call.
+- 2026-05-09 02:43 UTC — Identified pipeline-ownership heuristic limitation: SimpleStep with `() => this.endPhase()` is queued onto `game.pipeline` (via `Phase.startPhase` → `game.queueStep(step)`), so ownership map says game owns it, but the closure's `this` was the Phase. `game.endPhase` is undefined → crash on first follow-up action. Cannot fix with the current heuristic; would require the snapshot to capture *which scope owned the closure* (one option: walk source files and parse `new SimpleStep(this.game, () => this.method())` patterns to capture the wrapping class name; impractical for a single session).
+
+### Test results @ 2026-05-09 02:45 UTC (final state of overnight session)
+
+Same headline numbers as the earlier checkpoint — closure rebinding work added but didn't move the needle on the post-restore-action tests because of the pipeline-ownership heuristic limitation noted above.
+
+**Other test suites (no regressions):**
+- 43 / 43 other Node tests pass (engine-bridge, in-process-engine, e2e random-vs-random across 5 seeds).
+- 422 / 422 Python unit tests pass.
+- Full Python test suite did not finish in the 5-minute budget allotted for the overnight pass; no regressions observed in the slice that ran.
 
 ### Test results @ 2026-05-09 02:35 UTC
 
