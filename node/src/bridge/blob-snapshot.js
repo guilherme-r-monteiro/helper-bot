@@ -315,7 +315,81 @@ function restoreFromBlob(blob, ctx = {}) {
 
     _rebuildCardAbilities(realized);
 
+    _pruneInertPrompts(realized);
+
     return _resolveRef(root, realized, ctx);
+}
+
+function _pruneInertPrompts(realized) {
+    for (const id of Object.keys(realized)) {
+        const obj = realized[id];
+        if (!obj || typeof obj !== 'object') {
+            continue;
+        }
+        const ctorName = obj.constructor && obj.constructor.name;
+        if (ctorName !== 'GamePipeline') {
+            continue;
+        }
+        if (Array.isArray(obj.pipeline)) {
+            obj.pipeline = obj.pipeline.filter((step) => !_isInertPrompt(step));
+        }
+        if (Array.isArray(obj.queue)) {
+            obj.queue = obj.queue.filter((step) => !_isInertPrompt(step));
+        }
+    }
+}
+
+function _isInertPrompt(step) {
+    if (!step || typeof step !== 'object') {
+        return false;
+    }
+    const ctorName = step.constructor && step.constructor.name;
+    if (ctorName !== 'HandlerMenuPrompt') {
+        return false;
+    }
+    const props = step.properties;
+    if (!props || typeof props !== 'object') {
+        return false;
+    }
+    const handlers = props.handlers;
+    if (Array.isArray(handlers) && handlers.some((h) => typeof h !== 'function')) {
+        return true;
+    }
+    if (props.cardHandler !== undefined && typeof props.cardHandler !== 'function') {
+        return true;
+    }
+    if (props.choiceHandler !== undefined && typeof props.choiceHandler !== 'function') {
+        return true;
+    }
+    return false;
+}
+
+function hasActiveInertPrompt(game) {
+    if (!game || !game.pipeline) {
+        return false;
+    }
+    return _pipelineHasInertPrompt(game.pipeline);
+}
+
+function _pipelineHasInertPrompt(pipelineLike) {
+    if (!pipelineLike) {
+        return false;
+    }
+    const steps = Array.isArray(pipelineLike.pipeline) ? pipelineLike.pipeline : [];
+    const queue = Array.isArray(pipelineLike.queue) ? pipelineLike.queue : [];
+    for (const step of steps.concat(queue)) {
+        if (!step || typeof step !== 'object') {
+            continue;
+        }
+        const ctorName = step.constructor && step.constructor.name;
+        if (ctorName === 'HandlerMenuPrompt') {
+            return true;
+        }
+        if (step.pipeline && _pipelineHasInertPrompt(step.pipeline)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 function _rebuildCardAbilities(realized) {
@@ -1051,5 +1125,6 @@ module.exports = {
     restoreFromBlob,
     registerClass,
     getRegisteredClass,
-    eagerLoadKeytekiClasses
+    eagerLoadKeytekiClasses,
+    hasActiveInertPrompt
 };

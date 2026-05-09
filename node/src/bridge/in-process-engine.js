@@ -209,7 +209,7 @@ class InProcessEngine {
 
     snapshot(gameId, options = {}) {
         const entry = this._requireGame(gameId);
-        const mode = options && options.mode === MODE_BLOB ? MODE_BLOB : MODE_REPLAY;
+        const mode = options && options.mode === MODE_REPLAY ? MODE_REPLAY : MODE_BLOB;
         if (mode === MODE_BLOB) {
             const blob = buildBlobSnapshot(entry.game);
             blob.sourceGameId = gameId;
