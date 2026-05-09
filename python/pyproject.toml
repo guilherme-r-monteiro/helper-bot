@@ -9,11 +9,19 @@ authors = [
 ]
 dependencies = [
     "numpy>=2.0.0",
-    "torch>=2.11.0",
+    "torch>=2.7.0,<2.8",
 ]
 
 [project.scripts]
 helperbot = "helperbot.__main__:main"
+
+[[tool.uv.index]]
+name = "pytorch-cu118"
+url = "https://download.pytorch.org/whl/cu118"
+explicit = true
+
+[tool.uv.sources]
+torch = { index = "pytorch-cu118" }
 
 [build-system]
 requires = ["hatchling"]
