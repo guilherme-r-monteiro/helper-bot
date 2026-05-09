@@ -83,9 +83,14 @@ class HeadlessEngineAdapter:
         recycle_after_games: int = _DEFAULT_RECYCLE_AFTER_GAMES,
         on_recycle: Callable[[int], None] | None = None,
         replay_store: IReplayStore | None = None,
+        snapshot_mode: str = "replay",
     ) -> None:
         if recycle_after_games < 1:
             raise ValueError("recycle_after_games must be >= 1")
+        if snapshot_mode not in {"replay", "blob"}:
+            raise ValueError(
+                f"snapshot_mode must be 'replay' or 'blob', got {snapshot_mode!r}",
+            )
         self._argv = [node_executable_path, bridge_script_path]
         self._cwd = cwd
         self._env = env
@@ -93,6 +98,7 @@ class HeadlessEngineAdapter:
         self._recycle_after_games = recycle_after_games
         self._on_recycle = on_recycle
         self._replay_store = replay_store
+        self._snapshot_mode = snapshot_mode
         self._proc: LineBufferedSubprocess | None = None
         self._closed = False
         self._games_on_current_proc = 0
