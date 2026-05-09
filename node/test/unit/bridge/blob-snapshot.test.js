@@ -164,21 +164,9 @@ describe('blob-snapshot cross-path parity (blob mode vs replay mode)', () => {
             const replayHash = stateHash(engineReplay, `parity-${depth}-replay`);
 
             // Blob-mode restore (new path).
-            const { buildBlobSnapshot, restoreFromBlob } = loadBlobModule();
-            const sourceGame = engineSrc._games.get(sourceId).game;
-            const blob = buildBlobSnapshot(sourceGame);
-            const restoredGame = restoreFromBlob(blob, {
-                cardData,
-                gameId: `parity-${depth}-blob`
-            });
+            const blob = engineSrc.snapshot(sourceId, { mode: 'blob' });
             const engineBlob = new InProcessEngine(cardData);
-            engineBlob._games.set(`parity-${depth}-blob`, {
-                game: restoredGame,
-                seed: SEED,
-                deckA: [],
-                deckB: [],
-                actions: []
-            });
+            engineBlob.restore(blob, `parity-${depth}-blob`);
             const blobHash = stateHash(engineBlob, `parity-${depth}-blob`);
 
             // Sanity: both restored hashes match the source hash
@@ -202,9 +190,7 @@ describe('blob-snapshot cross-path parity (blob mode vs replay mode)', () => {
 
             // Snapshot via both modes
             const replayBlob = engineSrc.snapshot(sourceId);
-            const { buildBlobSnapshot, restoreFromBlob } = loadBlobModule();
-            const sourceGame = engineSrc._games.get(sourceId).game;
-            const blob = buildBlobSnapshot(sourceGame);
+            const blob = engineSrc.snapshot(sourceId, { mode: 'blob' });
 
             // Restore both
             const engineReplay = new InProcessEngine(cardData);
@@ -213,14 +199,7 @@ describe('blob-snapshot cross-path parity (blob mode vs replay mode)', () => {
 
             const engineBlob = new InProcessEngine(cardData);
             const blobRestoreId = `followup-${depth}-blob`;
-            const restoredGame = restoreFromBlob(blob, { cardData, gameId: blobRestoreId });
-            engineBlob._games.set(blobRestoreId, {
-                game: restoredGame,
-                seed: SEED,
-                deckA: [],
-                deckB: [],
-                actions: []
-            });
+            engineBlob.restore(blob, blobRestoreId);
 
             // Drive identical action sequences on both, comparing state hash after each step.
             // The action sequence is determined by replay's legal_actions ordering on each step;

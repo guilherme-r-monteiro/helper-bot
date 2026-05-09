@@ -42,10 +42,6 @@ beforeAll(() => {
     deckB = buildMinimalDeck(cardData, { houses: HOUSES_B, name: 'parity-deck-b' });
 });
 
-function loadBlobModule() {
-    return require('../../../src/bridge/blob-snapshot.js');
-}
-
 function stateHash(engine, gameId) {
     const game = engine._games.get(gameId).game;
     const summary = engine._summarizeState(game);
@@ -101,9 +97,7 @@ describe('snapshot-mode-parity', () => {
 
                 // Step 2: snapshot under both modes.
                 const replayBlob = sourceEngine.snapshot(sourceId);
-                const { buildBlobSnapshot, restoreFromBlob } = loadBlobModule();
-                const sourceGame = sourceEngine._games.get(sourceId).game;
-                const blob = buildBlobSnapshot(sourceGame);
+                const blob = sourceEngine.snapshot(sourceId, { mode: 'blob' });
 
                 // Step 3: restore under both modes into separate engines.
                 const replayEngine = new InProcessEngine(cardData);
@@ -112,14 +106,7 @@ describe('snapshot-mode-parity', () => {
 
                 const blobEngine = new InProcessEngine(cardData);
                 const blobId = `parity-blob-${gameIndex}`;
-                const restoredGame = restoreFromBlob(blob, { cardData, gameId: blobId });
-                blobEngine._games.set(blobId, {
-                    game: restoredGame,
-                    seed,
-                    deckA: [],
-                    deckB: [],
-                    actions: []
-                });
+                blobEngine.restore(blob, blobId);
 
                 // Step 4: drive identical action sequences on both engines, comparing state hash.
                 expect(stateHash(blobEngine, blobId)).toBe(stateHash(replayEngine, replayId));

@@ -1,5 +1,5 @@
 ---
-updated: 2026-05-09T02:48:00Z
+updated: 2026-05-09T11:56:00Z
 mode: BUILD
 phase: 6
 ---
@@ -7,72 +7,89 @@ phase: 6
 ## Current State
 
 **Mode:** BUILD
-**Active task:** 6-002b true-blob snapshot — autonomous overnight implementation pass; **13/16 node unit tests + 4/5 python integration tests passing**; **closure barrier identified** as architectural blocker for the remaining 4 tests
+**Active task:** 6-002b true-blob snapshot — closure rebinding + per-engine RNG landed; **14/16 node unit + 5/5 python integration tests passing**; remaining 2 unit + 5 parity-integration failures share a single architectural cause (plain-object closure capture for prompt handlers)
 **Tasks in review:** none
 **Phase:** 6 of 11 — MCTS + AlphaZero
 **PRD status:** Approved (REQ-021 added 2026-05-06)
-**Architecture status:** Approved (but ADR-010 needs revision — see findings below)
-**Branch tip:** `feat/phase-6-search-time-game-model` at `ed9d1b5` (overnight pass complete; 2 commits: `a0afacd` foundation + `ed9d1b5` generalized closure capture)
+**Architecture status:** Approved (ADR-010 needs minor amendment — closure barrier confirmed but partially addressable)
+**Branch tip:** `feat/phase-6-search-time-game-model` at `3484726` (work-in-progress; awaiting commit of this session)
 
 ## Resume Here
 
-Read **`docs/tasks/active/6-002b-true-blob-snapshot.md`** — it has the complete progress log, test results table, latency artifact summary, the closure barrier analysis, and recommended next-session options.
+Read **`docs/tasks/active/6-002b-true-blob-snapshot.md`** — the new
+"Implementation Notes (continuation 2026-05-09 08:00 UTC →)" section has the full progress log,
+test result tables, and the next-session punch list (plain-object closure capture for prompt
+handlers, then flip default `snapshot_mode` to `blob`).
 
-Quick summary:
+Quick summary of this session's gains:
 
-1. **What works (this session's deliverables):**
-   - `node/src/bridge/blob-snapshot.js` — generic DFS object-graph serializer with constructor registry, ref tracking, deterministic ordering, injection sentinels, closure rebinding for `() => this.method()` patterns. **425 lines.**
-   - Mode dispatch wired through `snapshot.js`, `engine-bridge.js`, `in-process-engine.js`, and the Python adapter.
-   - Round-trip equivalence at action depths {0, 1, 25, 100, 250, 500} — byte-equivalent state hash via `_summarizeState`.
-   - Cross-path parity at depths {25, 100, 250} — blob-restored state matches replay-restored state at the snapshot boundary.
-   - Latency budget achieved end-to-end: restore p99 < 55 ms at depth 800 (budget 100 ms), p50 ratio depth-800 vs depth-0 = 1.56× (well under the 3× O(state-size) budget). **~150× faster than action-replay at depth 800.**
-   - Pre-existing test scaffolding bugs fixed: `_expandDeckCards` fallback after `Deck.prepare()` mutation, `InProcessEngine.startGame` now patches `Math.random` to match bridge behavior.
+1. **Smarter ownership map** for `() => this.method()` closures — walks the realized graph to
+   find an instance that has the method on its prototype and references the bearer. Fixes the
+   `this.endPhase is not a function` crashes in cross-path follow-up tests.
+2. **Card abilities re-instantiation** (Option A from the prior session's recommendation) —
+   `_rebuildCardAbilities` resets `card.abilities` and re-runs `card.setupAbilities()` for
+   cards with active CardEffects, then patches each CardEffect's `condition`/`match` with the
+   freshly-constructed template's closures. Fixes the `card.hasKeyword(non-string)` crashes.
+3. **Per-engine `Math.random`** with rng state captured in the blob — each game-entry now
+   holds its own rng function; `applyAction` swaps `Math.random` for the duration. The blob
+   carries `rngState` so blob-restored games inherit the correct rng state (which previously
+   lived only in the engine's global). Fixes uuid-divergence between replay-restored and
+   blob-restored games when both share the global rng.
 
-2. **What does NOT work (and why):**
-   - 3 node unit tests + 1 python integration test fail with `TypeError: this.condition is not a function` or hash divergence after the first follow-up action on the blob-restored game. **Root cause: closure barrier.** Many keyteki classes store closures as instance fields (e.g. `CardEffect.condition`, `TriggeredAbility` callbacks, deferred step factories in `pipeline.pipeline[]`). These can't be JSON-serialized and can't be reconstructed via `Object.create(prototype)` because they capture non-`this` variables (typically the source Card instance) in their lexical scope.
-   - ADR-010 Rationale claim that "functions live on the prototype chain... not on instance fields" is partially incorrect.
+Net test deltas: 13/16 → 14/16 unit; 4/5 → 5/5 python integration; wall-time benchmark still
+green at 50 ms p99.
 
-3. **Recommended next steps** (the task file has the full options matrix):
-   - **Option A** (medium effort, most direct): re-instantiate cards via their card class after restore — call `card.setupAbilities()` and patch `EffectEngine.effects[]` to point at the freshly-created closures. Expected to fix the remaining 4 tests.
-   - **Option E** (re-evaluate the ADR if A is too costly).
+Quick pickup commands:
 
-4. **Where to pick up:**
-   ```bash
-   cd .
-   git log --oneline feat/phase-6-search-time-game-model | head -5
-   # The overnight checkpoint is the most recent commit. Read its message for a one-line summary.
-   cat docs/tasks/active/6-002b-true-blob-snapshot.md
-   # See "Implementation Notes" section for the full progress log.
-   cd node && npm test -- test/unit/bridge/blob-snapshot.test.js
-   cd python && uv run pytest tests/integration/infrastructure/adapters/test_blob_snapshot_*.py -v -m slow
-   ```
+```bash
+cd .
+cat docs/tasks/active/6-002b-true-blob-snapshot.md   # see "Implementation Notes (continuation ...)"
+cd node && npm test -- test/unit/bridge/blob-snapshot.test.js
+cd python && uv run pytest tests/integration/infrastructure/adapters/test_blob_snapshot_*.py -v -m slow
+```
 
 ## Last Session
 
-**What was done (2026-05-08 → 2026-05-09):**
+**What was done (2026-05-09 morning):**
 
-- Workstation eval of 6-006c continuous loop completed earlier in the day (verification doc landed in commit `7088f4e`).
-- 6-002b RED suite landed in `02c259e`.
-- 2026-05-09 01:15 → 02:35 UTC: autonomous overnight implementation pass per user request ("go with no. 1 while I sleep, just make absolute sure you always keep all documentation up to date so when I wake up we can clear context and resume session"). Substantial progress: 13/16 node + 4/5 python tests passing, latency budgets achieved. Closure barrier identified as the load-bearing remaining engineering work; documented thoroughly in the task file.
+- Resumed from `3484726` (overnight pass complete with 13/16 + 4/5).
+- Implemented Option A (card-abilities rebuild) and verified it fixes the
+  `this.condition is not a function` failure mode.
+- Identified a second root cause beyond the closure barrier: two engines were sharing the
+  global `Math.random`, which advanced uuid generation differently between replay and blob
+  paths. Rewrote `_seeded-random.js` to expose live `state` on its rng functions and added
+  per-engine rng with `withSwappedRandom`. Captured `rngState` in the blob.
+- Updated cross-path tests + parity tests to use `engine.snapshot(id, {mode: 'blob'})` and
+  `engine.restore(blob, id)` rather than the bypass path that didn't carry rng state.
+- Cleaned up scratch debug files; left no stale infrastructure.
 
-**Why it stopped here:** the closure barrier requires a per-class re-instantiation strategy that's a multi-hour engineering pass on top of what's done. User decision needed in the morning on which option (A through E in the task file) to pursue.
+**Why it stopped here:** the remaining 2+5 failures all stem from one architectural issue —
+prompt-handler closures live on plain objects (`properties.handlers[]` on `HandlerMenuPrompt`),
+and the snapshot walker does not currently capture closures inside plain objects. Capturing
+them naively would require a heuristic to bind `this` to the *enclosing step* (e.g., the
+`ActionWindow` that called `game.promptWithHandlerMenu`) rather than the prompt itself. The
+prototype that captured plain-object closures was reverted because the binding heuristic
+preferred the inner `HandlerMenuPrompt` (which has a `complete()` method) over the outer
+`ActionWindow`. Needs a structural pointer (e.g., a `parentStep` field set at `queueStep`
+time) to disambiguate.
 
 ## Blockers
 
-- **Closure barrier on 4 of 21 tests** — full description in `docs/tasks/active/6-002b-true-blob-snapshot.md` § "The closure barrier (the architectural finding)". Recommended fix is Option A (re-instantiate cards + rebuild EffectEngine entries).
-- **REQ-003 (live thecrucible.online deployment)** — Phase 9 task `9-001`. Not blocking Phase 6.
+- **Plain-object closure capture for prompt handlers** — full description in
+  `docs/tasks/active/6-002b-true-blob-snapshot.md` § "Remaining work (next session)". The
+  remaining 2 unit + 5 parity-integration failures all derive from this single gap.
+- **REQ-003 (live thecrucible.online deployment)** — Phase 9 task `9-001`. Not blocking
+  Phase 6.
 
 ## Recent Decisions
 
 | Decision | Rationale | Date |
 |---|---|---|
-| Closure barrier identified — ADR-010 Rationale needs amendment | keyteki stores closures as instance fields (CardEffect.condition, TriggeredAbility callbacks, etc.); ADR claim that "functions live on the prototype chain... not on instance fields" is partially incorrect; substantial re-instantiation work required to make blob-restored games steppable | 2026-05-09 |
+| Per-engine `Math.random` with state in blob | Two engines sharing global rng caused uuid divergence in cross-path follow-up tests; per-game rng + `withSwappedRandom` isolates them; `rngState` in blob lets blob-restored games inherit the correct rng state | 2026-05-09 |
+| Option A: rebuild card abilities at restore | `card.setupAbilities()` regenerates the closures that `CardEffect.condition`/`match` need; freshly-constructed templates patch existing CardEffects; `_cardNeedsAbilityRebuild` skips cards with no active effects to keep p99 < 50 ms | 2026-05-09 |
+| Smarter closure ownership via referrer index | Replaced `_buildPipelineOwnershipMap` with a generic referrer index that walks the realized graph for each `() => this.method()` closure and prefers a non-Game instance that has the method AND references the bearer; fixes SimpleStep `this.endPhase`/`this.startPhase` errors | 2026-05-09 |
+| Closure barrier identified — ADR-010 Rationale needs amendment | keyteki stores closures as instance fields (CardEffect.condition, TriggeredAbility callbacks, etc.); ADR claim that "functions live on the prototype chain... not on instance fields" is partially incorrect; substantial re-instantiation work required | 2026-05-09 |
 | InProcessEngine.startGame now calls patchGlobalMathRandom internally | Source and replay-restored games used different RNG states (only bridge command path patched); now both consistent | 2026-05-09 |
 | _expandDeckCards falls back to entry.card.id | Deck.prepare() mutates `data.cards = data.cards.map(...)` replacing top-level `id` with `{count, card, isNonDeck}`; in-process test path needs the fallback | 2026-05-09 |
 | 6-002b autonomous overnight implementation | User requested continuous progress with persistent documentation for clean resume | 2026-05-09 |
-| ADR-011 workers=0 retained as sequential default in TrainConfig | ~30 existing tests; workers=-1 selects auto, workers>=1 explicit | 2026-05-08 |
-| copyreg.pickle global hook for MappingProxyType | spawn-mode multiprocessing pickle support | 2026-05-08 |
-| torch.multiprocessing sharing_strategy = file_system | tempfile-backed shm survives worker death | 2026-05-08 |
 | ADR-010: search-state snapshot strategy revisited — true blob snapshot + batched MCTS | Action-replay restore makes per-game wall time 20-30 min on RTX 3050; bulk self-play infeasible without throughput investment | 2026-05-06 |
-</content>
-</invoke>

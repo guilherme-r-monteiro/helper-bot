@@ -32,7 +32,7 @@
 
 const path = require('path');
 
-const { patchGlobalMathRandom } = require('./_seeded-random.js');
+const { makeSeededRng, withSwappedRandom } = require('./_seeded-random.js');
 
 const KEYTEKI_ROOT = path.resolve(__dirname, '..', '..', '..', 'keyteki');
 const Game = require(path.join(KEYTEKI_ROOT, 'server', 'game', 'game.js'));
@@ -81,7 +81,7 @@ class InProcessEngine {
             throw new Error(`gameId already in use: ${id}`);
         }
 
-        patchGlobalMathRandom(seed);
+        const rng = makeSeededRng(seed);
 
         const router = {
             gameWon: () => {},
@@ -114,25 +114,29 @@ class InProcessEngine {
             ]
         };
 
-        const game = new Game(details, { router, cardData: this._cardData });
-        game.started = true;
+        const game = withSwappedRandom(rng, () => {
+            const g = new Game(details, { router, cardData: this._cardData });
+            g.started = true;
 
-        const player1 = game.getPlayerByName(PLAYER_ONE);
-        const player2 = game.getPlayerByName(PLAYER_TWO);
-        player1.noTimer = true;
-        player2.noTimer = true;
+            const player1 = g.getPlayerByName(PLAYER_ONE);
+            const player2 = g.getPlayerByName(PLAYER_TWO);
+            player1.noTimer = true;
+            player2.noTimer = true;
 
-        player1.selectDeck(deckA);
-        player2.selectDeck(deckB);
+            player1.selectDeck(deckA);
+            player2.selectDeck(deckB);
 
-        game.initialise();
+            g.initialise();
 
-        game.activePlayer = player1;
-        game.firstPlayer = player1;
+            g.activePlayer = player1;
+            g.firstPlayer = player1;
+            return g;
+        });
 
         this._games.set(id, {
             game,
             seed,
+            rng,
             deckA: Array.isArray(deckACardIds) ? deckACardIds.slice() : _expandDeckCards(deckA),
             deckB: Array.isArray(deckBCardIds) ? deckBCardIds.slice() : _expandDeckCards(deckB),
             actions: []
@@ -171,30 +175,36 @@ class InProcessEngine {
             throw new Error('action must be an object');
         }
 
-        switch (action.kind) {
-            case 'menu_button':
-                this._applyMenuButton(game, action);
-                break;
-            case 'click_card':
-                this._applyClickCard(game, action);
-                break;
-            default:
-                throw new Error(`unknown action kind: ${action.kind}`);
+        if (!entry.rng) {
+            entry.rng = makeSeededRng(Number.isInteger(entry.seed) ? entry.seed : 0);
         }
 
-        game.continue();
+        return withSwappedRandom(entry.rng, () => {
+            switch (action.kind) {
+                case 'menu_button':
+                    this._applyMenuButton(game, action);
+                    break;
+                case 'click_card':
+                    this._applyClickCard(game, action);
+                    break;
+                default:
+                    throw new Error(`unknown action kind: ${action.kind}`);
+            }
 
-        entry.actions.push(JSON.parse(JSON.stringify(action)));
+            game.continue();
 
-        if (game.winner) {
-            return this._terminalResponse(game);
-        }
+            entry.actions.push(JSON.parse(JSON.stringify(action)));
 
-        return {
-            state: this._summarizeState(game),
-            legalActions: this._enumerateLegalActions(game),
-            terminal: null
-        };
+            if (game.winner) {
+                return this._terminalResponse(game);
+            }
+
+            return {
+                state: this._summarizeState(game),
+                legalActions: this._enumerateLegalActions(game),
+                terminal: null
+            };
+        });
     }
 
     snapshot(gameId, options = {}) {
@@ -204,6 +214,9 @@ class InProcessEngine {
             const blob = buildBlobSnapshot(entry.game);
             blob.sourceGameId = gameId;
             blob.seed = entry.seed;
+            if (entry.rng && typeof entry.rng.state === 'number') {
+                blob.rngState = entry.rng.state >>> 0;
+            }
             blob.deckA = entry.deckA.slice();
             blob.deckB = entry.deckB.slice();
             return blob;
@@ -235,7 +248,6 @@ class InProcessEngine {
             throw new Error(`gameId already in use: ${targetId}`);
         }
 
-        patchGlobalMathRandom(parsed.seed);
         const started = this.startGameFromInputs(parsed.deckA, parsed.deckB, parsed.seed, targetId);
 
         let lastState = started.initialState;
@@ -278,9 +290,14 @@ class InProcessEngine {
         });
 
         const seed = Number.isInteger(blob.seed) ? blob.seed : 0;
+        const rng = makeSeededRng(seed);
+        if (Number.isInteger(blob.rngState)) {
+            rng.state = blob.rngState >>> 0;
+        }
         this._games.set(targetId, {
             game: restoredGame,
             seed,
+            rng,
             deckA: Array.isArray(blob.deckA) ? blob.deckA.slice() : [],
             deckB: Array.isArray(blob.deckB) ? blob.deckB.slice() : [],
             actions: []

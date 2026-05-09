@@ -209,3 +209,86 @@ The current implementation already gives ~150× restore-speed advantage at deep 
 - `node/src/bridge/in-process-engine.js` — `_expandDeckCards` fallback to `entry.card.id`; `startGame` patches `Math.random`; `snapshot(id, {mode})` and `restore` dispatches by `detectMode`; new `_restoreFromBlob` method; `_DEFAULT_ROUTER` constant
 - `node/src/bridge/engine-bridge.js` — `handleSnapshot` accepts optional `mode` from frame
 - `python/src/helperbot/infrastructure/adapters/headless_engine.py` — snapshot command sends `mode` when not 'replay'
+
+## Implementation Notes (continuation 2026-05-09 08:00 UTC →)
+
+### Closure-bind smarter ownership map
+
+`_buildPipelineOwnershipMap` replaced with `_buildReferrerIndex` + `_pickClosureThis` that walks
+the realized graph for each `() => this.method()` closure and prefers any **non-Game** instance
+that (a) has the method on its prototype and (b) references the bearer in an instance field.
+This fixes the SimpleStep-bound `() => this.endPhase()` / `() => this.startPhase()` closures
+that were previously crashing with `this.endPhase is not a function` in 2 of 3 cross-path
+follow-up tests.
+
+### Card abilities re-instantiation (Option A)
+
+`_rebuildCardAbilities` walks every Card-like instance in the realized graph; for each card
+with active CardEffects (`template.ref` non-empty), it resets `card.abilities`, calls
+`card.setupAbilities()` to regenerate fresh closures, then patches each existing CardEffect's
+`condition` and `match` to point at the freshly-constructed template's closures. This fixes
+the `card.hasKeyword(non-string)` crashes from CardEffect closures losing their captured
+context after restore. The `_cardNeedsAbilityRebuild` predicate (only rebuild cards with
+active effect refs) keeps restore wall-time under the 50ms p99 budget at depth 500.
+
+### Per-engine Math.random with state captured in blob
+
+Two engines previously shared the global `Math.random` patched at `startGame`. After replay
+processed an action, the global advanced; when blob processed the same action, its uuid
+generation (HandlerMenuPrompt etc.) used a different RNG state and the test action's uuid
+no longer matched the prompt's uuid → divergence.
+
+Fix: `_seeded-random.js` now exposes `mulberry32` rng functions with a live `.state` property,
+plus `makeSeededRng` and `withSwappedRandom` helpers. Each game-entry holds its own rng
+function; `applyAction` swaps `Math.random` to that rng for the duration of the call.
+`buildBlobSnapshot` (via `engine.snapshot(id, {mode: 'blob'})`) now captures `entry.rng.state`
+into `blob.rngState`; `_restoreFromBlob` recreates a rng with that state. Cross-path tests
+must use `engine.restore(blob, ...)` (instead of `restoreFromBlob` directly + manual entry)
+to inherit the rng state correctly — the relevant tests were updated.
+
+### Test results @ 2026-05-09 09:00 UTC
+
+**Node unit suite (`node/test/unit/bridge/blob-snapshot.test.js`):**
+- ✅ 14 / 16 passing (up from 13 / 16)
+- All round-trip + cross-path-no-followup pass.
+- ✅ Cross-path follow-up depth 100 — pass (RNG fix).
+- ❌ Cross-path follow-up depth 25, 250 — fail. Both diverge after a follow-up that touches
+  the End-Turn confirmation prompt (`HandlerMenuPrompt`). The closure inside
+  `properties.handlers = [() => this.complete(), () => true]` — a function on a plain object —
+  is not currently captured by the snapshot walker. Restoring this needs either (a) closure
+  capture for plain objects with a heuristic to bind `this` to the queueing step (ActionWindow,
+  not the wrapping HandlerMenuPrompt), or (b) re-running the prompt's enqueue logic at
+  restore. (a) was prototyped in this session but reverted — the heuristic kept binding `this`
+  to the inner HandlerMenuPrompt instead of the outer ActionWindow. Needs more work.
+
+**Node integration parity suite (`node/test/integration/bridge/snapshot-mode-parity.test.js`):**
+- ❌ 0 / 5 passing — all 5 games diverge after ~20-25 follow-up actions. Same root cause as
+  cross-path tests: prompt-handler closures on plain `properties` objects.
+
+**Node wall-time benchmark:**
+- ✅ p99 < 50 ms at depth 500.
+
+**Python integration suite (`python/tests/integration/infrastructure/adapters/test_blob_snapshot_*.py`):**
+- ✅ 5 / 5 passing (up from 4 / 5). The previously-failing
+  `test_blob_round_trip_accepts_next_legal_action` now passes thanks to the card-abilities
+  rebuild + RNG fixes.
+
+**Python unit suite:**
+- ✅ 422 / 422 passing — no regressions.
+
+### Remaining work (next session)
+
+1. **Plain-object closure capture for prompt handlers.** The `properties.handlers[]` array on
+   `HandlerMenuPrompt` (and similar on choice prompts) holds closures that capture an outer
+   `this` (typically the step that called `game.promptWithHandlerMenu`). Two approaches:
+   - (a) Capture the closure source + walk the realized graph at restore for an instance that
+     has the method AND is the **enclosing step** of the bearer's owner. Requires identifying
+     "enclosing step" — possible via a parent pointer set at queueStep time, or via inspecting
+     `pipeline.pipeline[]` ownership.
+   - (b) After restore, replay the most recent prompt-queue call (e.g. re-call
+     `actionWindow.menuCommand('done')`) to recreate the prompt with fresh closures. Lossy if
+     called between phases.
+2. **Verify perf still fits 50 ms p99 once (1) lands.** The plain-object capture adds walker
+   cost; the partial revert here showed +1-2 ms p99.
+3. **Then flip the default `snapshot_mode` to `blob`** in `engine-bridge` + `headless_engine`
+   per the original task spec, and update `docs/status.md`.

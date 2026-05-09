@@ -313,13 +313,143 @@ function restoreFromBlob(blob, ctx = {}) {
 
     _rebindClosures(nodes, realized);
 
+    _rebuildCardAbilities(realized);
+
     return _resolveRef(root, realized, ctx);
+}
+
+function _rebuildCardAbilities(realized) {
+    const cards = [];
+    for (const id of Object.keys(realized)) {
+        const obj = realized[id];
+        if (!obj || typeof obj !== 'object') {
+            continue;
+        }
+        if (Array.isArray(obj) || obj instanceof Set || obj instanceof Map) {
+            continue;
+        }
+        if (_isCardLike(obj) && typeof obj.setupAbilities === 'function') {
+            cards.push(obj);
+        }
+    }
+
+    for (const card of cards) {
+        if (_cardNeedsAbilityRebuild(card)) {
+            _rebuildSingleCardAbilities(card);
+        }
+    }
+}
+
+function _cardNeedsAbilityRebuild(card) {
+    if (!card.abilities || typeof card.abilities !== 'object') {
+        return false;
+    }
+    const persistent = Array.isArray(card.abilities.persistentEffects)
+        ? card.abilities.persistentEffects
+        : [];
+    for (const tpl of persistent) {
+        if (tpl && Array.isArray(tpl.ref) && tpl.ref.length > 0) {
+            return true;
+        }
+    }
+    const keywordPersistent = Array.isArray(card.abilities.keywordPersistentEffects)
+        ? card.abilities.keywordPersistentEffects
+        : [];
+    for (const tpl of keywordPersistent) {
+        if (tpl && Array.isArray(tpl.ref) && tpl.ref.length > 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+function _rebuildSingleCardAbilities(card) {
+    if (!card.abilities || typeof card.abilities !== 'object') {
+        return;
+    }
+    const oldPersistent = Array.isArray(card.abilities.persistentEffects)
+        ? card.abilities.persistentEffects.slice()
+        : [];
+    const oldKeywordPersistent = Array.isArray(card.abilities.keywordPersistentEffects)
+        ? card.abilities.keywordPersistentEffects.slice()
+        : [];
+
+    const oldRefsPersistent = oldPersistent.map((tpl) =>
+        tpl && Array.isArray(tpl.ref) ? tpl.ref : []
+    );
+    const oldRefsKeywordPersistent = oldKeywordPersistent.map((tpl) =>
+        tpl && Array.isArray(tpl.ref) ? tpl.ref : []
+    );
+
+    card.abilities = {
+        actions: [],
+        reactions: [],
+        persistentEffects: [],
+        keywordReactions: [],
+        keywordPersistentEffects: []
+    };
+
+    try {
+        card.setupAbilities();
+    } catch (_e) {
+        card.abilities.persistentEffects = oldPersistent;
+        card.abilities.keywordPersistentEffects = oldKeywordPersistent;
+        return;
+    }
+
+    const newPersistent = card.abilities.persistentEffects;
+    for (let i = 0; i < Math.min(oldRefsPersistent.length, newPersistent.length); i += 1) {
+        const refs = oldRefsPersistent[i];
+        const tpl = newPersistent[i];
+        if (refs.length === 0 || !tpl) {
+            continue;
+        }
+        tpl.ref = refs;
+        for (const cardEffect of refs) {
+            _patchCardEffectFromTemplate(cardEffect, tpl);
+        }
+    }
+
+    const newKeywordPersistent = card.abilities.keywordPersistentEffects;
+    for (
+        let i = 0;
+        i < Math.min(oldRefsKeywordPersistent.length, newKeywordPersistent.length);
+        i += 1
+    ) {
+        const refs = oldRefsKeywordPersistent[i];
+        const tpl = newKeywordPersistent[i];
+        if (refs.length === 0 || !tpl) {
+            continue;
+        }
+        tpl.ref = refs;
+        for (const cardEffect of refs) {
+            _patchCardEffectFromTemplate(cardEffect, tpl);
+        }
+    }
+}
+
+function _patchCardEffectFromTemplate(cardEffect, template) {
+    if (!cardEffect || typeof cardEffect !== 'object') {
+        return;
+    }
+    if (template && typeof template.condition === 'function') {
+        cardEffect.condition = template.condition;
+    } else if (typeof cardEffect.condition !== 'function') {
+        cardEffect.condition = () => true;
+    }
+    if (template && typeof template.match === 'function') {
+        cardEffect.match = template.match;
+    } else if (template && template.match !== undefined && typeof template.match !== 'function') {
+        cardEffect.match = template.match;
+    } else if (typeof cardEffect.match !== 'function' && cardEffect.match === undefined) {
+        cardEffect.match = () => true;
+    }
 }
 
 function _rebindClosures(nodes, realized) {
     const closureBearers = [];
     for (const [id, node] of Object.entries(nodes)) {
-        if (node.__t__ !== 'Instance' || !node.closures) {
+        if ((node.__t__ !== 'Instance' && node.__t__ !== 'Object') || !node.closures) {
             continue;
         }
         closureBearers.push({ id, instance: realized[id], closures: node.closures });
@@ -328,35 +458,68 @@ function _rebindClosures(nodes, realized) {
         return;
     }
 
-    const ownership = _buildPipelineOwnershipMap(realized);
+    const referrers = _buildReferrerIndex(realized);
 
     for (const bearer of closureBearers) {
-        const pipelineOwner = ownership.get(bearer.instance);
-        const closureThis = _pickClosureThis(bearer.instance, pipelineOwner);
         for (const [field, meta] of Object.entries(bearer.closures)) {
             if (!meta || typeof meta !== 'object') {
                 continue;
+            }
+            const closureThis = _pickClosureThis(bearer.instance, meta, referrers);
+            if (meta.kind === 'self-method-no-args' && typeof meta.method === 'string') {
+                if (closureThis && typeof closureThis[meta.method] === 'function') {
+                    bearer.instance[field] = closureThis[meta.method].bind(closureThis);
+                    continue;
+                }
             }
             if (typeof meta.src === 'string') {
                 const fn = _reevalClosure(meta.src, closureThis || bearer.instance);
                 if (typeof fn === 'function') {
                     bearer.instance[field] = fn;
-                    continue;
-                }
-            }
-            if (meta.kind === 'self-method-no-args' && typeof meta.method === 'string') {
-                if (closureThis && typeof closureThis[meta.method] === 'function') {
-                    bearer.instance[field] = closureThis[meta.method].bind(closureThis);
                 }
             }
         }
     }
 }
 
-function _pickClosureThis(bearer, pipelineOwner) {
-    if (pipelineOwner) {
-        return pipelineOwner;
+function _instanceHasMethod(obj, methodName) {
+    if (!obj || typeof obj !== 'object') {
+        return false;
     }
+    if (typeof obj[methodName] === 'function') {
+        return true;
+    }
+    return false;
+}
+
+function _pickClosureThis(bearer, meta, referrers) {
+    const methodName = meta && typeof meta.method === 'string' ? meta.method : null;
+
+    if (methodName) {
+        const candidates = referrers.get(bearer);
+        if (candidates && candidates.size > 0) {
+            const withMethod = [];
+            for (const candidate of candidates) {
+                if (_instanceHasMethod(candidate, methodName)) {
+                    withMethod.push(candidate);
+                }
+            }
+            if (withMethod.length > 0) {
+                const nonGame = withMethod.filter(
+                    (c) => c && c.constructor && c.constructor.name !== 'Game'
+                );
+                if (nonGame.length > 0) {
+                    return nonGame[0];
+                }
+                return withMethod[0];
+            }
+        }
+        const fromGraph = _findOwnerByMethodGlobally(bearer, methodName, referrers);
+        if (fromGraph) {
+            return fromGraph;
+        }
+    }
+
     if (bearer && typeof bearer === 'object') {
         if (bearer.source && typeof bearer.source === 'object') {
             return bearer.source;
@@ -366,6 +529,127 @@ function _pickClosureThis(bearer, pipelineOwner) {
         }
     }
     return bearer;
+}
+
+function _findOwnerByMethodGlobally(bearer, methodName, referrers) {
+    const visited = new Set();
+    const queue = [bearer];
+    let bestNonGame = null;
+    let bestGame = null;
+    let depth = 0;
+    const maxDepth = 4;
+
+    while (queue.length > 0 && depth < maxDepth) {
+        const layer = queue.length;
+        for (let i = 0; i < layer; i += 1) {
+            const cur = queue.shift();
+            if (visited.has(cur)) {
+                continue;
+            }
+            visited.add(cur);
+            const refs = referrers.get(cur);
+            if (!refs) {
+                continue;
+            }
+            for (const owner of refs) {
+                if (visited.has(owner)) {
+                    continue;
+                }
+                if (_instanceHasMethod(owner, methodName)) {
+                    if (owner.constructor && owner.constructor.name !== 'Game') {
+                        if (!bestNonGame) {
+                            bestNonGame = owner;
+                        }
+                    } else if (!bestGame) {
+                        bestGame = owner;
+                    }
+                }
+                queue.push(owner);
+            }
+        }
+        if (bestNonGame) {
+            return bestNonGame;
+        }
+        depth += 1;
+    }
+
+    return bestNonGame || bestGame || null;
+}
+
+function _buildReferrerIndex(realized) {
+    const referrers = new Map();
+    const ids = Object.keys(realized);
+    for (const id of ids) {
+        const obj = realized[id];
+        if (!obj || typeof obj !== 'object') {
+            continue;
+        }
+        if (Array.isArray(obj) || obj instanceof Set || obj instanceof Map) {
+            continue;
+        }
+        const proto = Object.getPrototypeOf(obj);
+        if (proto === Object.prototype || proto === null) {
+            continue;
+        }
+        for (const key of Object.getOwnPropertyNames(obj)) {
+            const value = obj[key];
+            _collectReferences(obj, value, referrers, 0);
+        }
+    }
+    return referrers;
+}
+
+function _collectReferences(owner, value, referrers, depth) {
+    if (depth > 3 || value === null || value === undefined) {
+        return;
+    }
+    if (typeof value !== 'object') {
+        return;
+    }
+    if (Array.isArray(value)) {
+        for (const item of value) {
+            _addReferrer(owner, item, referrers);
+            if (item && typeof item === 'object' && Array.isArray(item)) {
+                _collectReferences(owner, item, referrers, depth + 1);
+            }
+        }
+        return;
+    }
+    if (value instanceof Set) {
+        for (const item of value) {
+            _addReferrer(owner, item, referrers);
+        }
+        return;
+    }
+    if (value instanceof Map) {
+        for (const [, v] of value) {
+            _addReferrer(owner, v, referrers);
+        }
+        return;
+    }
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) {
+        for (const key of Object.keys(value)) {
+            _addReferrer(owner, value[key], referrers);
+        }
+        return;
+    }
+    _addReferrer(owner, value, referrers);
+}
+
+function _addReferrer(owner, child, referrers) {
+    if (!child || typeof child !== 'object') {
+        return;
+    }
+    if (Array.isArray(child) || child instanceof Set || child instanceof Map) {
+        return;
+    }
+    let set = referrers.get(child);
+    if (!set) {
+        set = new Set();
+        referrers.set(child, set);
+    }
+    set.add(owner);
 }
 
 let _reevalScopeCache = null;
@@ -426,35 +710,6 @@ function _reevalClosure(src, bearer) {
 
 function _invalidateReevalScopeCache() {
     _reevalScopeCache = null;
-}
-
-function _buildPipelineOwnershipMap(realized) {
-    const ownership = new Map();
-    for (const id of Object.keys(realized)) {
-        const obj = realized[id];
-        if (!obj || typeof obj !== 'object') {
-            continue;
-        }
-        const pipeline = obj.pipeline;
-        if (!pipeline || typeof pipeline !== 'object') {
-            continue;
-        }
-        if (Array.isArray(pipeline.pipeline)) {
-            for (const child of pipeline.pipeline) {
-                if (child && typeof child === 'object' && !ownership.has(child)) {
-                    ownership.set(child, obj);
-                }
-            }
-        }
-        if (Array.isArray(pipeline.queue)) {
-            for (const child of pipeline.queue) {
-                if (child && typeof child === 'object' && !ownership.has(child)) {
-                    ownership.set(child, obj);
-                }
-            }
-        }
-    }
-    return ownership;
 }
 
 function _allocateShell(node) {

@@ -3,7 +3,6 @@
 
 const readline = require('readline');
 
-const { patchGlobalMathRandom } = require('./_seeded-random.js');
 const { parseFrame, emitFrame, BadFrameError } = require('./protocol.js');
 const {
     COMMANDS,
@@ -46,7 +45,6 @@ function handleStartGame(engine, cardData, frame) {
     try {
         const deckA = archonDeckFromCardIds(cardData, frame.deck_a, `${frame.game_id}-deck-a`);
         const deckB = archonDeckFromCardIds(cardData, frame.deck_b, `${frame.game_id}-deck-b`);
-        patchGlobalMathRandom(frame.seed);
         const result = engine.startGame({
             deckA,
             deckB,

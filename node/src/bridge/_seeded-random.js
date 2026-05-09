@@ -3,14 +3,25 @@
 const crypto = require('node:crypto');
 
 function mulberry32(seed) {
-    let state = seed >>> 0;
-    return function rng() {
-        state = (state + 0x6d2b79f5) >>> 0;
-        let t = state;
+    const holder = { state: seed >>> 0 };
+    function rng() {
+        holder.state = (holder.state + 0x6d2b79f5) >>> 0;
+        let t = holder.state;
         t = Math.imul(t ^ (t >>> 15), t | 1);
         t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
         return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-    };
+    }
+    Object.defineProperty(rng, 'state', {
+        get() {
+            return holder.state >>> 0;
+        },
+        set(value) {
+            holder.state = value >>> 0;
+        },
+        enumerable: false,
+        configurable: false
+    });
+    return rng;
 }
 
 function patchGlobalMathRandom(seed) {
@@ -20,6 +31,20 @@ function patchGlobalMathRandom(seed) {
     return function restore() {
         Math.random = previous;
     };
+}
+
+function makeSeededRng(seed) {
+    return mulberry32(seed);
+}
+
+function withSwappedRandom(rng, fn) {
+    const previous = Math.random;
+    Math.random = rng;
+    try {
+        return fn();
+    } finally {
+        Math.random = previous;
+    }
 }
 
 function _hex(byte) {
@@ -57,5 +82,7 @@ patchRandomUUID();
 module.exports = {
     mulberry32,
     patchGlobalMathRandom,
-    patchRandomUUID
+    patchRandomUUID,
+    makeSeededRng,
+    withSwappedRandom
 };
