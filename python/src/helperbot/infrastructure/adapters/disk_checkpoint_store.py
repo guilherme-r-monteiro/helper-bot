@@ -4,7 +4,7 @@ import os
 import re
 from pathlib import Path
 from tempfile import NamedTemporaryFile
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import torch
 
@@ -39,7 +39,7 @@ class DiskCheckpointStore:
         if not isinstance(checkpoint, Checkpoint):
             raise TypeError("checkpoint must be a Checkpoint")
         target = self.path_for(checkpoint_id)
-        payload = {
+        payload: dict[str, Any] = {
             "step": int(checkpoint.step),
             "model_state_dict": dict(checkpoint.model_state_dict),
             "optimizer_state_dict": dict(checkpoint.optimizer_state_dict),
@@ -47,6 +47,10 @@ class DiskCheckpointStore:
             "git_commit": str(checkpoint.git_commit),
             "seed": int(checkpoint.seed),
         }
+        if checkpoint.train_step_count is not None:
+            payload["train_step_count"] = int(checkpoint.train_step_count)
+        if checkpoint.replay_buffer_path is not None:
+            payload["replay_buffer_path"] = str(checkpoint.replay_buffer_path)
         with NamedTemporaryFile(
             dir=target.parent,
             prefix=target.name,
@@ -68,6 +72,14 @@ class DiskCheckpointStore:
         missing = [key for key in _REQUIRED_KEYS if key not in payload]
         if missing:
             raise ValueError(f"checkpoint payload missing keys: {missing}")
+        train_step_count_raw = payload.get("train_step_count")
+        train_step_count = (
+            int(train_step_count_raw) if isinstance(train_step_count_raw, int) else None
+        )
+        replay_buffer_path_raw = payload.get("replay_buffer_path")
+        replay_buffer_path = (
+            str(replay_buffer_path_raw) if isinstance(replay_buffer_path_raw, str) else None
+        )
         return Checkpoint(
             step=int(payload["step"]),
             model_state_dict=payload["model_state_dict"],
@@ -75,6 +87,8 @@ class DiskCheckpointStore:
             config_hash=str(payload["config_hash"]),
             git_commit=str(payload["git_commit"]),
             seed=int(payload["seed"]),
+            train_step_count=train_step_count,
+            replay_buffer_path=replay_buffer_path,
         )
 
     def list(self) -> Iterable[CheckpointId]:

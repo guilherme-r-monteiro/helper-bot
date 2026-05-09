@@ -26,3 +26,4 @@ decks:
   - node/test/e2e/_fixtures/deck-b.json
 
 runs_dir: runs/alphazero
+checkpoint_interval_steps: 1000

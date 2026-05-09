@@ -1,5 +1,5 @@
 ---
-updated: 2026-05-09T23:30:00Z
+updated: 2026-05-10T00:30:00Z
 mode: BUILD
 phase: 6
 ---
@@ -7,20 +7,24 @@ phase: 6
 ## Current State
 
 **Mode:** BUILD
-**Active task:** none — 6-009c just landed in review (6 unit + 1 fast integration + 1 slow integration tests, all green)
-**Tasks in review:** 6-009b, 6-009c (this session); 6-006 (older, unchanged)
+**Active task:** none — 6-006b just landed in review (10 new unit tests; minimum-viable scope: full multi-process resume integration test deferred to 6-006b/2)
+**Tasks in review:** 6-009b, 6-009c, 6-006b (this session); 6-006 (older, unchanged)
 **Phase:** 6 of 11 — MCTS + AlphaZero
 **PRD status:** Approved (REQ-021 added 2026-05-06)
 **Architecture status:** Approved (ADR-010 reflects path B closure-barrier limitation)
-**Branch tip:** `feat/phase-6-search-time-game-model` at `6e5d8e6` (6-009b); 6-009c uncommitted on top.
+**Branch tip:** `feat/phase-6-search-time-game-model` at `eeddf0b` (6-009c); 6-006b uncommitted on top.
 
 ## Resume Here
 
-Local-first plan: commit 6-009c → 6-006b (periodic checkpoint+resume) → sync to
-gpu-host for 6-007 (1-hour stability soak). Read in this order:
+Next: sync branch to gpu-host over vpn0 and run 6-007 (1-hour stability soak).
+Per global memory `gpu-host-wireguard.md` and `project_training_target.md`,
+training belongs on gpu-host (RTX 4000 Ada, 32 cores, 62 GB).
 
-- `docs/tasks/backlog/6-006b-periodic-checkpoint-and-resume.md`
-- `docs/tasks/backlog/6-007-1hour-stability-run.md`
+Read: `docs/tasks/backlog/6-007-1hour-stability-run.md`.
+
+gpu-host setup: `ssh gpu-host`, then ensure pyenv 3.12 + nvm 22 are
+active per memory; clone or update the branch; `uv sync`; run training with
+`--checkpoint-interval-steps 1000` so the multi-day successor can resume.
 
 The pieces 6-009c shipped that 6-009d will consume:
 
@@ -56,9 +60,13 @@ cd python && uv run lint-imports
 
 ## What's Left for Phase 6
 
-- **6-006b** Periodic checkpoint + resume — prerequisite for any training session
-  longer than ~1 hour on gpu-host; lets the box be freed periodically without
-  losing replay buffer / optimizer state. Local-machine work; ~1 session.
+- **6-006b** ✅ Periodic checkpoint + resume — minimum-viable scope shipped
+  (Checkpoint extension, DiskCheckpointStore round-trip with backward-compat,
+  TrainConfig.checkpoint_interval_steps + resume_from, periodic save in the
+  continuous loop, CLI flags, replay deque persistence, ResumeIncompatibleError).
+  Full multi-process SIGINT resume integration test + 50k-replay p95 perf pin
+  deferred to a follow-up task (6-006b/2) — surface them when 6-007's first
+  multi-day successor needs them.
 - **6-007** 1-hour stability training run on gpu-host (REQ-014 gating). Does NOT
   strictly require 6-006b (1 hour is short enough to run in one sitting), but the
   multi-day training that follows 6-008 does.
@@ -66,10 +74,49 @@ cd python && uv run lint-imports
 - **6-009** ↳ split into:
   - **6-009a** ✅ determinization sampler.
   - **6-009b** ✅ blob determinization scrubber (in review).
-  - **6-009c** ✅ PlayTimeMctsPolicy + non-cheating runtime audit (this session — in review).
+  - **6-009c** ✅ PlayTimeMctsPolicy + non-cheating runtime audit (in review).
   - **6-009d** 50-game strength test on gpu-host (closes original 6-009 acceptance).
 
 ## Last Session Summary
+
+**What was done (2026-05-10 00:00 → 00:30 UTC, 6-006b minimum-viable slice):**
+
+- Extended `Checkpoint` dataclass with optional `train_step_count: int | None` and
+  `replay_buffer_path: str | None`; added `effective_train_step_count` helper
+  that falls back to `step` for legacy checkpoints.
+- Added `ResumeIncompatibleError(expected_hash, actual_hash)` to
+  `helperbot.application.ports.checkpoint_store`.
+- Updated `DiskCheckpointStore.save/load` to persist the two new fields when
+  set, and to read legacy payloads that omit them (defaults to `None` →
+  `effective_train_step_count` falls back to `step`).
+- Extended `TrainConfig` with `checkpoint_interval_steps: int = 0` (0 = disabled)
+  and `resume_from: CheckpointId | None = None`.
+- In `_execute_continuous`:
+  - On startup, if `resume_from` is set: load checkpoint, raise
+    `ResumeIncompatibleError` on `config_hash` mismatch, install model + optimizer
+    state, set `train_step_count` from the checkpoint, restore the replay
+    `deque[TrainingSample]` from `replay_buffer_path` if present.
+  - Inside the train loop, every `checkpoint_interval_steps` boundary, write a
+    `{run_id}-step-{N}` checkpoint plus a sibling `replay/{id}.replay.pt` file
+    (atomic temp-file + os.replace). Final checkpoint also persists the replay
+    when periodic saves are enabled, so the final artifact is sufficient to
+    resume from.
+- CLI flags: `--checkpoint-interval-steps <int>` and `--resume-from <id>`.
+  YAML key `checkpoint_interval_steps` honored in `_build_train_config`. Added
+  `checkpoint_interval_steps: 1000` to `configs/train.alphazero.yaml`.
+- Tests:
+  - 7/7 new unit (`test_checkpoint_resume_fields.py`): legacy construction
+    defaults, `effective_train_step_count` fallback, replay path round-trip,
+    range/type guards, `ResumeIncompatibleError` carries both hashes.
+  - 3/3 new unit (`test_disk_checkpoint_store_resume_fields.py`): full
+    round-trip persists new fields; legacy payloads (no new keys) load with
+    `None` defaults; omitting new fields keeps payload compact (no extra keys).
+
+**Deferred (filed under future 6-006b/2):**
+
+- Cross-process SIGINT-then-resume integration test (`test_train_resume.py`).
+- p95 < 100 ms perf pin for 50k-capacity replay buffer.
+- Hash-equality acceptance proof (continuous run vs interrupted+resumed run).
 
 **What was done (2026-05-09 ~22:30 → 23:30 UTC, 6-009c slice):**
 

@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from helperbot.application.ports.checkpoint_store import CheckpointId
 from helperbot.application.ports.run_recorder import RunId
 from helperbot.application.usecases.train_policy import (
     TrainConfig,
@@ -96,6 +97,18 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="continuous-mode train-step cap (0 = unlimited)",
     )
+    parser.add_argument(
+        "--checkpoint-interval-steps",
+        type=int,
+        default=None,
+        help="periodic checkpoint cadence in train steps (0 = disabled)",
+    )
+    parser.add_argument(
+        "--resume-from",
+        type=str,
+        default=None,
+        help="checkpoint id under --checkpoint-dir to resume from",
+    )
     return parser
 
 
@@ -115,6 +128,14 @@ def _execute(args: argparse.Namespace) -> Any:
     if args.max_total_train_steps is not None:
         train_config = _replace_train_config(
             train_config, max_total_train_steps=args.max_total_train_steps
+        )
+    if args.checkpoint_interval_steps is not None:
+        train_config = _replace_train_config(
+            train_config, checkpoint_interval_steps=args.checkpoint_interval_steps
+        )
+    if args.resume_from is not None:
+        train_config = _replace_train_config(
+            train_config, resume_from=CheckpointId(args.resume_from)
         )
     deck_pool = _resolve_deck_pool(config_payload, config_dir=config_path.parent)
     schema = _resolve_schema(config_payload, deck_pool=deck_pool)
@@ -369,6 +390,7 @@ def _build_train_config(payload: Mapping[str, Any]) -> TrainConfig:
         worker_max_games=int(payload.get("worker_max_games", 0)),
         queue_max_size=int(payload.get("queue_max_size", 1024)),
         worker_device=str(payload.get("worker_device", "cpu")),
+        checkpoint_interval_steps=int(payload.get("checkpoint_interval_steps", 0)),
     )
 
 

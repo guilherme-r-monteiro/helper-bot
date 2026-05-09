@@ -16,7 +16,11 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import torch
 
-from helperbot.application.ports.checkpoint_store import Checkpoint, CheckpointId
+from helperbot.application.ports.checkpoint_store import (
+    Checkpoint,
+    CheckpointId,
+    ResumeIncompatibleError,
+)
 from helperbot.application.ports.metrics_sink import MetricEvent
 from helperbot.application.ports.run_recorder import RunId, RunMetadata, RunSummary
 from helperbot.domain.action import action_from_wire, action_to_wire
@@ -84,6 +88,8 @@ class TrainConfig:
     queue_drain_per_iter: int = 64
     metric_channel_promoted: str = "network.promoted"
     metric_channel_worker_error: str = "worker.error"
+    checkpoint_interval_steps: int = 0
+    resume_from: CheckpointId | None = None
 
     def __post_init__(self) -> None:  # noqa: PLR0912
         for name, value in (
@@ -135,6 +141,10 @@ class TrainConfig:
         if self.worker_device not in {"cpu", "cuda", "auto"}:
             raise ValueError(
                 f"worker_device must be 'cpu', 'cuda', or 'auto', got {self.worker_device!r}",
+            )
+        if self.checkpoint_interval_steps < 0:
+            raise ValueError(
+                f"checkpoint_interval_steps must be >= 0, got {self.checkpoint_interval_steps!r}",
             )
 
 
@@ -327,7 +337,7 @@ class TrainPolicy:
             summary=summary,
         )
 
-    def _execute_continuous(  # noqa: PLR0915
+    def _execute_continuous(  # noqa: PLR0912, PLR0915
         self,
         *,
         config: TrainConfig,
@@ -362,9 +372,24 @@ class TrainPolicy:
         net.train()
         optimizer = torch.optim.AdamW(net.parameters(), lr=config.learning_rate)
 
+        resume_step = 0
+        resumed_replay_path: str | None = None
+        current_config_hash = _config_hash(config_payload)
+        if config.resume_from is not None:
+            resume_checkpoint = self.checkpoint_store.load(config.resume_from)
+            if resume_checkpoint.config_hash != current_config_hash:
+                raise ResumeIncompatibleError(
+                    expected_hash=current_config_hash,
+                    actual_hash=resume_checkpoint.config_hash,
+                )
+            net.load_state_dict(dict(resume_checkpoint.model_state_dict), strict=True)
+            optimizer.load_state_dict(dict(resume_checkpoint.optimizer_state_dict))
+            resume_step = resume_checkpoint.effective_train_step_count
+            resumed_replay_path = resume_checkpoint.replay_buffer_path
+
         publish_network(
             run_dir,
-            step=0,
+            step=resume_step,
             state_dict={
                 key: tensor.detach().cpu().clone() for key, tensor in net.state_dict().items()
             },
@@ -417,8 +442,10 @@ class TrainPolicy:
         signal.signal(signal.SIGTERM, _signal_shutdown)
 
         replay: deque[TrainingSample] = deque(maxlen=config.replay_capacity)
+        if resumed_replay_path is not None:
+            _restore_replay_deque(replay, resumed_replay_path, run_dir)
         rng = random.Random(seed + 99991)
-        train_step_count = 0
+        train_step_count = resume_step
         n_episodes_drained = 0
         n_promotions = 0
         n_worker_errors = 0
@@ -483,6 +510,36 @@ class TrainPolicy:
                 )
 
                 if (
+                    config.checkpoint_interval_steps > 0
+                    and train_step_count % config.checkpoint_interval_steps == 0
+                ):
+                    periodic_id = CheckpointId(
+                        f"{actual_run_id}-step-{train_step_count}",
+                    )
+                    replay_path = _persist_replay_deque(
+                        replay,
+                        run_dir=run_dir,
+                        checkpoint_id=str(periodic_id),
+                    )
+                    periodic_checkpoint = Checkpoint(
+                        step=train_step_count,
+                        model_state_dict={
+                            key: tensor.detach().cpu().clone()
+                            for key, tensor in net.state_dict().items()
+                        },
+                        optimizer_state_dict=optimizer.state_dict(),
+                        config_hash=current_config_hash,
+                        git_commit=metadata.git_commit,
+                        seed=seed,
+                        train_step_count=train_step_count,
+                        replay_buffer_path=replay_path,
+                    )
+                    self.checkpoint_store.save(
+                        periodic_checkpoint,
+                        checkpoint_id=periodic_id,
+                    )
+
+                if (
                     config.eval_games > 0
                     and self.eval_player_factory is not None
                     and train_step_count % config.eval_interval_steps == 0
@@ -543,15 +600,24 @@ class TrainPolicy:
             signal.signal(signal.SIGTERM, prev_sigterm)
 
         net.eval()
+        final_replay_path: str | None = None
+        if config.checkpoint_interval_steps > 0:
+            final_replay_path = _persist_replay_deque(
+                replay,
+                run_dir=run_dir,
+                checkpoint_id=f"{actual_run_id}-final",
+            )
         checkpoint = Checkpoint(
             step=train_step_count,
             model_state_dict={
                 key: tensor.detach().cpu().clone() for key, tensor in net.state_dict().items()
             },
             optimizer_state_dict=optimizer.state_dict(),
-            config_hash=_config_hash(config_payload),
+            config_hash=current_config_hash,
             git_commit=metadata.git_commit,
             seed=seed,
+            train_step_count=train_step_count,
+            replay_buffer_path=final_replay_path,
         )
         checkpoint_id = CheckpointId(f"{actual_run_id}-final")
         self.checkpoint_store.save(checkpoint, checkpoint_id=checkpoint_id)
@@ -1147,6 +1213,61 @@ def _winner_side(terminal: object) -> str | None:
     if winner == _PLAYER2:
         return _PLAYER2
     return None
+
+
+_REPLAY_FILE_SUFFIX = ".replay.pt"
+
+
+def _persist_replay_deque(
+    replay: deque[TrainingSample],
+    *,
+    run_dir: Any,
+    checkpoint_id: str,
+) -> str:
+    from pathlib import Path  # noqa: PLC0415
+
+    replay_dir = Path(run_dir) / "replay"
+    replay_dir.mkdir(parents=True, exist_ok=True)
+    target = replay_dir / f"{checkpoint_id}{_REPLAY_FILE_SUFFIX}"
+    payload = {
+        "version": 1,
+        "capacity": replay.maxlen,
+        "samples": list(replay),
+    }
+    tmp_path = target.with_suffix(target.suffix + ".tmp")
+    with tmp_path.open("wb") as handle:
+        torch.save(payload, handle)
+    os.replace(tmp_path, target)
+    return str(target)
+
+
+def _restore_replay_deque(
+    replay: deque[TrainingSample],
+    replay_buffer_path: str,
+    run_dir: Any,
+) -> None:
+    from pathlib import Path  # noqa: PLC0415
+
+    candidate = Path(replay_buffer_path)
+    if not candidate.is_absolute():
+        candidate = Path(run_dir) / candidate
+    if not candidate.exists():
+        return
+    payload = torch.load(candidate, map_location="cpu", weights_only=False)
+    if not isinstance(payload, dict):
+        raise ValueError("replay buffer payload must be a dict")
+    saved_capacity = payload.get("capacity")
+    if saved_capacity is not None and replay.maxlen is not None and saved_capacity != replay.maxlen:
+        raise ValueError(
+            f"replay buffer capacity mismatch: saved {saved_capacity}, current {replay.maxlen}",
+        )
+    samples = payload.get("samples", [])
+    if not isinstance(samples, list):
+        raise ValueError("replay buffer payload 'samples' must be a list")
+    for sample in samples:
+        if not isinstance(sample, TrainingSample):
+            raise ValueError("replay buffer entry is not a TrainingSample")
+        replay.append(sample)
 
 
 __all__ = [
