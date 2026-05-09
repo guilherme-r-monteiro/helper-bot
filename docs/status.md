@@ -1,5 +1,5 @@
 ---
-updated: 2026-05-09T02:40:00Z
+updated: 2026-05-09T02:48:00Z
 mode: BUILD
 phase: 6
 ---
@@ -12,7 +12,7 @@ phase: 6
 **Phase:** 6 of 11 — MCTS + AlphaZero
 **PRD status:** Approved (REQ-021 added 2026-05-06)
 **Architecture status:** Approved (but ADR-010 needs revision — see findings below)
-**Branch tip:** `feat/phase-6-search-time-game-model` at `a0afacd` (foundation checkpoint); follow-up commit pending for closure-rebinding work
+**Branch tip:** `feat/phase-6-search-time-game-model` at `ed9d1b5` (overnight pass complete; 2 commits: `a0afacd` foundation + `ed9d1b5` generalized closure capture)
 
 ## Resume Here
 
