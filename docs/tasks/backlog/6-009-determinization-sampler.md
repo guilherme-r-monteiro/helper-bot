@@ -1,12 +1,25 @@
 ---
 id: 6-009
-title: Determinization sampler — hidden-info MCTS for play-time
-status: backlog
+title: Determinization sampler — hidden-info MCTS for play-time (split into 6-009a/b/c/d)
+status: split
 phase: 6
 prd-ref: REQ-004, REQ-021
 created: 2026-05-06
-updated: 2026-05-06
+updated: 2026-05-09
 ---
+
+> **2026-05-09:** Split into four sub-tasks because the original spec assumed a port
+> architecture that diverged from the actual 6-001/6-002 implementation, and the
+> integration path between sampler and MCTS is non-trivial. Sub-tasks:
+>
+> - **6-009a** (completed) — pure-Python determinization sampler + 17 unit tests.
+> - **6-009b** — blob determinization scrubber: install a sample into a snapshot.
+> - **6-009c** — PlayTimeMctsPolicy + non-cheating runtime audit.
+> - **6-009d** — 50-game strength test on gpu-host.
+>
+> The acceptance criteria below are preserved as the umbrella spec. Each sub-task
+> references the relevant subset.
+
 
 ## Objective
 

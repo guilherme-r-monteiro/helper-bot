@@ -1,5 +1,5 @@
 ---
-updated: 2026-05-09T17:00:00Z
+updated: 2026-05-09T18:30:00Z
 mode: BUILD
 phase: 6
 ---
@@ -7,19 +7,28 @@ phase: 6
 ## Current State
 
 **Mode:** BUILD
-**Active task:** none — 6-002b just closed (path B landed; default `snapshot_mode` flipped to `blob`); next up is 6-007 (1-hour stability run on gpu-host)
+**Active task:** none — 6-009a (determinization sampler) just closed; remaining phase 6 work is 6-007 (gpu-host soak), 6-008 (checkpoint), 6-009b/c/d (sub-tasks of original 6-009 split for scope realism)
 **Tasks in review:** none
 **Phase:** 6 of 11 — MCTS + AlphaZero
 **PRD status:** Approved (REQ-021 added 2026-05-06)
 **Architecture status:** Approved (ADR-010 reflects path B closure-barrier limitation)
-**Branch tip:** `feat/phase-6-search-time-game-model` (uncommitted: blob-snapshot path-B prune, parity-test re-spec, default-mode flip, task move)
+**Branch tip:** `feat/phase-6-search-time-game-model` at `1b1b7ef` (6-002b closeout); 6-009a uncommitted on top
 
 ## Resume Here
 
-**Read first:** `docs/tasks/backlog/6-007-1hour-stability-run.md`. This is a long-soak
-training task (REQ-014 gating). Execution belongs on **gpu-host** (RTX 4000 Ada via
-`ssh gpu-host`, see global memory `gpu-host-wireguard.md` and
-`project_training_target.md`) — local RTX 3050 is for development only.
+Two viable next tracks:
+
+**Track A — gpu-host soak (`6-007`).** Long-running training task gating REQ-014.
+Belongs on gpu-host (RTX 4000 Ada via `ssh gpu-host`); see global memory
+`gpu-host-wireguard.md` and `project_training_target.md`. Read
+`docs/tasks/backlog/6-007-1hour-stability-run.md`.
+
+**Track B — local play-time MCTS (`6-009b` → `6-009c`).** Continue the determinization
+work that 6-009a opened. Next is 6-009b (blob-determinization scrubber) which is
+local-machine engine-bridge work. Read
+`docs/tasks/backlog/6-009b-blob-determinization-scrubber.md`. Then 6-009c wires it into
+`PlayTimeMctsPolicy` with a runtime non-cheating audit. 6-009d (50-game strength test)
+also belongs on gpu-host once 6-009c lands.
 
 **Before kicking off the run, on gpu-host:**
 
@@ -62,12 +71,33 @@ cd python && uv run pytest tests/integration/infrastructure/adapters/test_blob_s
 
 - **6-007** 1-hour stability training run on gpu-host (REQ-014 gating).
 - **6-008** CHECKPOINT-alphazero-stable — verifies the 6-007 run cleared its bars.
-- **6-009** determinization-sampler — independent improvement; can be done in parallel
-  with the 6-007 soak if local dev wants to use the wait time.
+- **6-009** ↳ split into:
+  - **6-009a** ✅ determinization sampler (completed this session).
+  - **6-009b** blob determinization scrubber (mutate snapshot to install a sample).
+  - **6-009c** PlayTimeMctsPolicy + non-cheating runtime audit.
+  - **6-009d** 50-game strength test on gpu-host (closes original 6-009 acceptance).
 
 ## Last Session Summary
 
-**What was done (2026-05-09 ~14:30 → 17:00 UTC):**
+**What was done (2026-05-09 ~17:30 → 18:30 UTC, 6-009a slice):**
+
+- Implemented `_determinization.py` — pure-Python sampler with `ZoneConstraint`,
+  `PlayerConstraints`, `DeterminizedState`, `sample_determinization`,
+  `constraints_from_zone_sizes`, `make_seeded_rng`. Multiset-aware (handles deck
+  duplicates), deterministic given seed.
+- Wrote 17 unit tests covering observation-consistency, determinism, multi-player
+  pools, duplicate handling, oversize-zone rejection, no-torch-import contract, and
+  distribution coverage across seeds. All passing.
+- Discovered original 6-009 spec assumed a port architecture (`IPerfectInfoEngineAccess`
+  / `IDeterminizedEngineAccess`) that diverged from the actual `IExpandEngine` Protocol
+  in the codebase. Also discovered the integration path between sampler and MCTS needs
+  blob-scrubbing infrastructure that doesn't yet exist.
+- Re-scoped 6-009 into 6-009a/b/c/d. Wrote task files for B/C/D in
+  `docs/tasks/backlog/`. Marked 6-009 umbrella as `status: split`.
+- Test counts at session close: Python unit 439 / 439 (added 17). Python
+  import-linter contracts kept.
+
+**What was done (2026-05-09 ~14:30 → 17:00 UTC, 6-002b closeout — already committed at `1b1b7ef`):**
 
 - Picked path B per user direction. Implemented `_pruneInertPrompts` that drops
   `HandlerMenuPrompt` instances with non-reconstructible handlers from all `GamePipeline`
