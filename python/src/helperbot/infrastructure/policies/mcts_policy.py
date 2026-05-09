@@ -149,31 +149,33 @@ class MctsPolicy:
             child = parent.children[child_index]
             handle = f"mcts-search-{next(counter)}"
 
-            if hint_blob is not None:
-                view = engine.restore(hint_blob, new_handle=handle)
-                child.snapshot_blob = hint_blob
-            else:
-                if parent.snapshot_blob is None:
-                    raise RuntimeError(
-                        "MctsPolicy expand_fn requires parent.snapshot_blob "
-                        "when no hint_blob is provided",
-                    )
-                if child_index >= len(parent.legal_actions):
-                    raise IndexError(
-                        f"child_index {child_index} out of range of parent.legal_actions",
-                    )
-                engine.restore(parent.snapshot_blob, new_handle=handle)
-                action = parent.legal_actions[child_index]
-                view = engine.apply_action(handle, action)
-                child.snapshot_blob = engine.snapshot(handle)
+            try:
+                if hint_blob is not None:
+                    view = engine.restore(hint_blob, new_handle=handle)
+                    child.snapshot_blob = hint_blob
+                else:
+                    if parent.snapshot_blob is None:
+                        raise RuntimeError(
+                            "MctsPolicy expand_fn requires parent.snapshot_blob "
+                            "when no hint_blob is provided",
+                        )
+                    if child_index >= len(parent.legal_actions):
+                        raise IndexError(
+                            f"child_index {child_index} out of range of parent.legal_actions",
+                        )
+                    engine.restore(parent.snapshot_blob, new_handle=handle)
+                    action = parent.legal_actions[child_index]
+                    view = engine.apply_action(handle, action)
+                    child.snapshot_blob = engine.snapshot(handle)
 
-            child.legal_actions = tuple(view.legal_actions)
-            if view.terminal is not None:
-                child.is_terminal = True
-                child.terminal_value = self._terminal_value(view, view.terminal)
-            child.materialized = True
-            state_cache[id(child)] = view.state
-            self._discard_search_handle(handle)
+                child.legal_actions = tuple(view.legal_actions)
+                if view.terminal is not None:
+                    child.is_terminal = True
+                    child.terminal_value = self._terminal_value(view, view.terminal)
+                child.materialized = True
+                state_cache[id(child)] = view.state
+            finally:
+                self._discard_search_handle(handle)
 
         return expand
 

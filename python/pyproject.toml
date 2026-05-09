@@ -162,6 +162,8 @@ ignore_imports = [
     "helperbot.infrastructure.policies.neural_policy -> torch.*",
     "helperbot.infrastructure.policies.mcts_policy -> torch",
     "helperbot.infrastructure.policies.mcts_policy -> torch.*",
+    "helperbot.infrastructure.policies.mcts_policy_playtime -> torch",
+    "helperbot.infrastructure.policies.mcts_policy_playtime -> torch.*",
     "helperbot.infrastructure.policies._network -> torch",
     "helperbot.infrastructure.policies._network -> torch.*",
     "helperbot.infrastructure.adapters.disk_checkpoint_store -> torch",
