@@ -69,6 +69,7 @@ class TrainConfig:
     eval_min_games: int = 20
     eval_seed_offset: int = 7919
     workers: int = 0
+    worker_device: str = "cpu"
     eval_interval_steps: int = 500
     replay_capacity: int = 50_000
     shutdown_timeout_seconds: float = 30.0
@@ -131,6 +132,10 @@ class TrainConfig:
             raise ValueError(f"mcts_batch_size must be >= 1, got {self.mcts_batch_size!r}")
         if self.queue_max_size < 1:
             raise ValueError(f"queue_max_size must be >= 1, got {self.queue_max_size!r}")
+        if self.worker_device not in {"cpu", "cuda", "auto"}:
+            raise ValueError(
+                f"worker_device must be 'cpu', 'cuda', or 'auto', got {self.worker_device!r}",
+            )
 
 
 @dataclass
@@ -387,7 +392,7 @@ class TrainPolicy:
                 simulations=config.simulations,
                 c_puct=config.c_puct,
                 batch_size=config.mcts_batch_size,
-                device="cpu",
+                device=_resolve_worker_device_str(config.worker_device),
                 max_games=config.worker_max_games,
                 engine_factory=self.engine_factory,
                 queue=mp_queue,
@@ -897,6 +902,12 @@ def _configure_torch_mp_sharing() -> None:
             torch_mp.set_sharing_strategy("file_system")  # type: ignore[no-untyped-call]
     except (RuntimeError, ImportError):
         pass
+
+
+def _resolve_worker_device_str(spec: str) -> str:
+    if spec == "auto":
+        return "cuda" if torch.cuda.is_available() else "cpu"
+    return spec
 
 
 def _resolve_worker_count(workers: int) -> int:

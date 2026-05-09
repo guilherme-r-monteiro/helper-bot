@@ -368,6 +368,7 @@ def _build_train_config(payload: Mapping[str, Any]) -> TrainConfig:
         mcts_batch_size=int(mcts_payload.get("batch_size", 1)),
         worker_max_games=int(payload.get("worker_max_games", 0)),
         queue_max_size=int(payload.get("queue_max_size", 1024)),
+        worker_device=str(payload.get("worker_device", "cpu")),
     )
 
 
