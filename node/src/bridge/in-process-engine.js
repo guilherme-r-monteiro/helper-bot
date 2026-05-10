@@ -59,6 +59,9 @@ const _DEFAULT_ROUTER = {
 const WAITING_TITLE = 'waiting for opponent to take an action or pass';
 const ACTION_WINDOW_TITLE = 'choose a card to play, discard or use';
 
+const SNAPSHOT_REF_MODE = 'ref';
+const SNAPSHOT_HANDLE_MODE = 'handle';
+
 class InProcessEngine {
     constructor(cardData) {
         if (!cardData || typeof cardData !== 'object') {
@@ -66,6 +69,8 @@ class InProcessEngine {
         }
         this._cardData = cardData;
         this._games = new Map();
+        this._snapshotCache = new Map();
+        this._nextSnapshotId = 1;
     }
 
     startGame({ deckA, deckB, seed, gameId, deckACardIds, deckBCardIds } = {}) {
@@ -209,28 +214,74 @@ class InProcessEngine {
 
     snapshot(gameId, options = {}) {
         const entry = this._requireGame(gameId);
-        const mode = options && options.mode === MODE_REPLAY ? MODE_REPLAY : MODE_BLOB;
-        if (mode === MODE_BLOB) {
-            const blob = buildBlobSnapshot(entry.game);
-            blob.sourceGameId = gameId;
-            blob.seed = entry.seed;
-            if (entry.rng && typeof entry.rng.state === 'number') {
-                blob.rngState = entry.rng.state >>> 0;
-            }
-            blob.deckA = entry.deckA.slice();
-            blob.deckB = entry.deckB.slice();
-            return blob;
+        const requestedMode =
+            options && typeof options.mode === 'string' ? options.mode : MODE_BLOB;
+        if (requestedMode === SNAPSHOT_HANDLE_MODE) {
+            const blob = this._buildBlobFor(gameId, entry);
+            return this._cacheAsRef(blob);
         }
-        return buildSnapshot({
-            seed: entry.seed,
-            gameId,
-            deckA: entry.deckA,
-            deckB: entry.deckB,
-            actions: entry.actions
-        });
+        if (requestedMode === MODE_REPLAY) {
+            return buildSnapshot({
+                seed: entry.seed,
+                gameId,
+                deckA: entry.deckA,
+                deckB: entry.deckB,
+                actions: entry.actions
+            });
+        }
+        return this._buildBlobFor(gameId, entry);
+    }
+
+    _buildBlobFor(gameId, entry) {
+        const blob = buildBlobSnapshot(entry.game);
+        blob.sourceGameId = gameId;
+        blob.seed = entry.seed;
+        if (entry.rng && typeof entry.rng.state === 'number') {
+            blob.rngState = entry.rng.state >>> 0;
+        }
+        blob.deckA = entry.deckA.slice();
+        blob.deckB = entry.deckB.slice();
+        return blob;
+    }
+
+    _cacheAsRef(blob) {
+        const handleId = `snap-${this._nextSnapshotId}`;
+        this._nextSnapshotId += 1;
+        this._snapshotCache.set(handleId, blob);
+        return { mode: SNAPSHOT_REF_MODE, handle_id: handleId };
+    }
+
+    resolveSnapshotRef(blob) {
+        if (!blob || typeof blob !== 'object' || blob.mode !== SNAPSHOT_REF_MODE) {
+            return null;
+        }
+        const handleId = typeof blob.handle_id === 'string' ? blob.handle_id : null;
+        if (!handleId) {
+            return null;
+        }
+        return this._snapshotCache.get(handleId) || null;
+    }
+
+    cacheBlobAsRef(blob) {
+        return this._cacheAsRef(blob);
+    }
+
+    releaseSnapshot(handleId) {
+        if (typeof handleId !== 'string') {
+            return false;
+        }
+        return this._snapshotCache.delete(handleId);
+    }
+
+    snapshotCacheSize() {
+        return this._snapshotCache.size;
     }
 
     restore(blob, newGameId) {
+        const resolved = this.resolveSnapshotRef(blob);
+        if (resolved !== null) {
+            return this._restoreFromBlob(resolved, newGameId);
+        }
         const mode = detectMode(blob);
         if (mode === MODE_BLOB) {
             return this._restoreFromBlob(blob, newGameId);
@@ -617,5 +668,7 @@ function countKeys(keys) {
 module.exports = {
     InProcessEngine,
     PLAYER_ONE,
-    PLAYER_TWO
+    PLAYER_TWO,
+    SNAPSHOT_REF_MODE,
+    SNAPSHOT_HANDLE_MODE
 };

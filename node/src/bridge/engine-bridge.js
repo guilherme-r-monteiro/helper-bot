@@ -12,7 +12,8 @@ const {
     isCloseGameCommand,
     isSnapshotCommand,
     isRestoreCommand,
-    isScrubSnapshotCommand
+    isScrubSnapshotCommand,
+    isReleaseSnapshotCommand
 } = require('./messages.js');
 const { InProcessEngine } = require('./in-process-engine.js');
 const { loadCardsByCode, archonDeckFromCardIds } = require('./_card-data.js');
@@ -92,6 +93,21 @@ function handleSnapshot(engine, frame) {
     }
 }
 
+function handleReleaseSnapshot(engine, frame) {
+    if (!isReleaseSnapshotCommand(frame)) {
+        emitError(ERROR_CODES.BAD_FRAME, 'invalid release_snapshot frame', {
+            game_id: frame.game_id
+        });
+        return;
+    }
+    const released = engine.releaseSnapshot(frame.handle_id);
+    writeFrame({
+        event: EVENTS.SNAPSHOT_RELEASED,
+        handle_id: frame.handle_id,
+        released
+    });
+}
+
 function handleRestore(engine, frame) {
     if (!isRestoreCommand(frame)) {
         emitError(ERROR_CODES.BAD_FRAME, 'invalid restore frame', { game_id: frame.game_id });
@@ -143,7 +159,7 @@ function handleApplyAction(engine, frame) {
     }
 }
 
-function handleScrubSnapshot(_engine, frame) {
+function handleScrubSnapshot(engine, frame) {
     if (!isScrubSnapshotCommand(frame)) {
         emitError(ERROR_CODES.BAD_FRAME, 'invalid scrub_snapshot frame', {
             game_id: frame.game_id
@@ -151,11 +167,26 @@ function handleScrubSnapshot(_engine, frame) {
         return;
     }
     try {
-        const scrubbed = scrubBlob(frame.blob, frame.determinization);
+        const incomingIsRef = frame.blob && frame.blob.mode === 'ref';
+        let sourceBlob = frame.blob;
+        if (incomingIsRef) {
+            const resolved = engine.resolveSnapshotRef(frame.blob);
+            if (resolved === null) {
+                emitError(
+                    ERROR_CODES.BAD_FRAME,
+                    `unknown snapshot handle_id: ${frame.blob.handle_id}`,
+                    { game_id: frame.game_id || null }
+                );
+                return;
+            }
+            sourceBlob = resolved;
+        }
+        const scrubbed = scrubBlob(sourceBlob, frame.determinization);
+        const outgoing = incomingIsRef ? engine.cacheBlobAsRef(scrubbed) : scrubbed;
         writeFrame({
             event: EVENTS.SNAPSHOT_SCRUBBED,
             game_id: frame.game_id || null,
-            blob: scrubbed
+            blob: outgoing
         });
     } catch (err) {
         const code =
@@ -206,6 +237,9 @@ function dispatch(engine, cardData, line) {
             break;
         case COMMANDS.SCRUB_SNAPSHOT:
             handleScrubSnapshot(engine, frame);
+            break;
+        case COMMANDS.RELEASE_SNAPSHOT:
+            handleReleaseSnapshot(engine, frame);
             break;
         default:
             emitError(ERROR_CODES.UNKNOWN_COMMAND, `unknown command: ${String(frame.command)}`, {

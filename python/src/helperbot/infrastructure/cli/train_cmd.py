@@ -204,11 +204,17 @@ def _execute(args: argparse.Namespace) -> Any:
     )
 
 
-def build_headless_engine_factory(*, node_executable_path: str, bridge_script_path: str) -> Any:
+def build_headless_engine_factory(
+    *,
+    node_executable_path: str,
+    bridge_script_path: str,
+    snapshot_mode: str = "handle",
+) -> Any:
     return functools.partial(
         HeadlessEngineAdapter,
         node_executable_path=node_executable_path,
         bridge_script_path=bridge_script_path,
+        snapshot_mode=snapshot_mode,
     )
 
 

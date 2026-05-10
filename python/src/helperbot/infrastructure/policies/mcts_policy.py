@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import itertools
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING
@@ -111,30 +112,54 @@ class MctsPolicy:
 
         expand_fn = self._make_expand_fn(state_cache)
 
-        if self._batch_size <= 1:
-            prior_fn = self._make_prior_fn(state_cache, eval_cache)
-            value_fn = self._make_value_fn(state_cache, eval_cache)
-            visits = run_simulations(
-                root,
-                n=n_sims,
-                prior_fn=prior_fn,
-                value_fn=value_fn,
-                expand_fn=expand_fn,
-                c_puct=self._c_puct,
-            )
-        else:
-            batched_eval_fn = self._make_batched_eval_fn(state_cache, eval_cache)
-            visits = run_simulations_batched(
-                root,
-                n=n_sims,
-                batch_size=self._batch_size,
-                batched_eval_fn=batched_eval_fn,
-                expand_fn=expand_fn,
-                c_puct=self._c_puct,
-            )
+        try:
+            if self._batch_size <= 1:
+                prior_fn = self._make_prior_fn(state_cache, eval_cache)
+                value_fn = self._make_value_fn(state_cache, eval_cache)
+                visits = run_simulations(
+                    root,
+                    n=n_sims,
+                    prior_fn=prior_fn,
+                    value_fn=value_fn,
+                    expand_fn=expand_fn,
+                    c_puct=self._c_puct,
+                )
+            else:
+                batched_eval_fn = self._make_batched_eval_fn(state_cache, eval_cache)
+                visits = run_simulations_batched(
+                    root,
+                    n=n_sims,
+                    batch_size=self._batch_size,
+                    batched_eval_fn=batched_eval_fn,
+                    expand_fn=expand_fn,
+                    c_puct=self._c_puct,
+                )
+        finally:
+            self._release_tree_snapshots(root)
 
         chosen_index = _argmax_visits(visits) if visits else 0
         return legal_actions[chosen_index], MctsVisits(counts=dict(visits))
+
+    def _release_tree_snapshots(self, root: Node) -> None:
+        release = getattr(self._engine, "release_snapshot", None)
+        if not callable(release):
+            return
+        stack: list[Node] = [root]
+        seen: set[int] = set()
+        while stack:
+            node = stack.pop()
+            node_id = id(node)
+            if node_id in seen:
+                continue
+            seen.add(node_id)
+            blob = node.snapshot_blob
+            if blob:
+                with contextlib.suppress(Exception):
+                    release(blob)
+                node.snapshot_blob = None
+            for child in node.children:
+                if child is not None:
+                    stack.append(child)
 
     def _make_expand_fn(
         self,

@@ -87,9 +87,9 @@ class HeadlessEngineAdapter:
     ) -> None:
         if recycle_after_games < 1:
             raise ValueError("recycle_after_games must be >= 1")
-        if snapshot_mode not in {"replay", "blob"}:
+        if snapshot_mode not in {"replay", "blob", "handle"}:
             raise ValueError(
-                f"snapshot_mode must be 'replay' or 'blob', got {snapshot_mode!r}",
+                f"snapshot_mode must be 'replay', 'blob', or 'handle', got {snapshot_mode!r}",
             )
         self._argv = [node_executable_path, bridge_script_path]
         self._cwd = cwd
@@ -284,6 +284,25 @@ class HeadlessEngineAdapter:
         if self._closed or self._proc is None:
             return
         frame = {"command": "close_game", "game_id": handle}
+        if self._proc.is_alive():
+            with contextlib.suppress(RuntimeError, BrokenPipeError):
+                self._proc.write_line(emit_frame(frame).rstrip("\n"))
+
+    def release_snapshot(self, blob: bytes) -> None:
+        if self._closed or self._proc is None:
+            return
+        if not blob:
+            return
+        try:
+            decoded = json.loads(blob.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return
+        if not isinstance(decoded, dict) or decoded.get("mode") != "ref":
+            return
+        handle_id = decoded.get("handle_id")
+        if not isinstance(handle_id, str):
+            return
+        frame = {"command": "release_snapshot", "handle_id": handle_id}
         if self._proc.is_alive():
             with contextlib.suppress(RuntimeError, BrokenPipeError):
                 self._proc.write_line(emit_frame(frame).rstrip("\n"))
