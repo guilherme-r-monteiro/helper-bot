@@ -1,5 +1,5 @@
 ---
-updated: 2026-05-10T02:15:00Z
+updated: 2026-05-10T15:00:00Z
 mode: BUILD
 phase: 6
 ---
@@ -7,30 +7,33 @@ phase: 6
 ## Current State
 
 **Mode:** BUILD
-**Active task:** none — 6-007 soak attempted on gpu-host, blocked by closure-barrier; 6-002c first-phase fixes shipped (2/2 regression tests added; failure point moved from step 0 to step 5). Remaining work filed as backlog/6-002c-closure-barrier-deep-rebind.md.
+**Active task:** none — closure-barrier fully closed (6-002c phases 1+2 shipped; 3 regression tests). 6-007 soak no longer crashes but blocks on blob-IPC throughput (zero episodes complete in 35min). Filed 6-002d as the next gating task.
 **Tasks in review:** 6-009b, 6-009c, 6-006b; 6-006 (older, unchanged)
 **Phase:** 6 of 11 — MCTS + AlphaZero
 **PRD status:** Approved (REQ-021 added 2026-05-06)
 **Architecture status:** Approved (ADR-010 reflects path B closure-barrier limitation)
-**Branch tip:** `feat/phase-6-search-time-game-model` at `4637fa3` (6-007 config); 6-002c first-phase fixes uncommitted on top.
+**Branch tip:** `feat/phase-6-search-time-game-model` at `4ef1798` (smoke-tuned 6-007 config); 6-002d backlog file uncommitted.
 
 ## Resume Here
 
-Next: continue 6-002c (closure-barrier deep rebind). First-phase prune fixes
-landed in this session — see `docs/tasks/backlog/6-002c-closure-barrier-deep-rebind.md`
-for the diagnosis transcript and the third failure mode that remains
-(`this.checkForPhaseEnding is not a function` from a misrebound closure
-in `_rebindClosures`/`_pickClosureThis`).
+Next: tackle **6-002d** (blob-snapshot IPC throughput). With the closure-barrier
+fully closed, the gpu-host soak now runs cleanly but never emits an
+episode — workers spend 100% of their wall time in
+`MctsPolicy.expand → snapshot → _await_event` parsing multi-MB JSON blobs.
+GPU stays at 0%. Read `docs/tasks/backlog/6-002d-blob-ipc-throughput.md`
+for diagnosis transcript and three optimization candidates (delta snapshots,
+msgpack framing, server-side opaque-ID cache).
 
-After 6-002c lands, retry the 6-007 1h soak — branch + config + gpu-host
-env are already in place. Launcher: `ssh gpu-host 'bash /tmp/run-6-007.sh'`.
+When 6-002d lands, the 6-007 retry is one ssh command:
+`ssh gpu-host 'bash /tmp/run-6-007.sh'`. Branch, config, env, launcher
+all in place.
 
 gpu-host facts (already verified):
 - pyenv 3.12.7 + nvm node v22.22.2 installed; `uv-sync-once.sh` activates them.
 - 32 cores, RTX 4000 Ada (20 GB), torch 2.7.1+cu118 with CUDA available.
-- `~/helper-bot` checkout was at the new tip (4637fa3) before this session;
-  needs another `git push gpu-host HEAD:feat/phase-6-search-time-game-model`
-  after committing the 6-002c first-phase fixes.
+- `~/helper-bot` checkout was at `4ef1798` at session end. Update the remote
+  with `git push gpu-host HEAD:feat/phase-6-search-time-game-model`
+  before re-running the soak.
 
 The pieces 6-009c shipped that 6-009d will consume:
 
@@ -84,6 +87,39 @@ cd python && uv run lint-imports
   - **6-009d** 50-game strength test on gpu-host (closes original 6-009 acceptance).
 
 ## Last Session Summary
+
+**What was done (2026-05-10 13:30 → 15:00 UTC, 6-002c phase-2 + 6-007 retry + 6-002d filed):**
+
+- **6-002c phase-2 fix shipped (commit `f359c2d`):** `_rebindClosures` no longer
+  falls through to `_reevalClosure` for `self-method-no-args` closures whose
+  owner can't be located in the referrer graph. Previously, the eval'd
+  `() => this.checkForPhaseEnding()` would bind `this` to the SimpleStep
+  itself (which lacks the method) and crash at runtime. Now the closure is
+  left undefined and the existing SimpleStep prune fires.
+- 1 new vitest regression: depth-3 DFS from a 5-action seed-100 state must
+  complete with 0 failures (was 6+ failures before fix). Total Node tests
+  now 77/77.
+- Local Python MctsPolicy(simulations=200) repro: was failing 0 successful
+  steps; now 8/8 successful steps with zero worker.error.
+- **6-007 soak retry (commit `7d8e9a3`, then `4ef1798`):** with the closure-
+  barrier closed, the soak runs cleanly — but at production sims (32, 200) and
+  even at smoke sims (16, 4 workers) it produces ZERO `worker.episode_completed`
+  events in 30+ minutes of wall time. Workers are CPU-busy continuously,
+  bridge is alive, no errors fire — they're just stuck in MCTS expand IPC.
+- **Diagnosis:** workers all park in
+  `MctsPolicy.expand → snapshot → _await_event → parse_frame` with the bridge
+  in V8 GC churn (mmap/munmap dominating its syscall profile). Each MCTS
+  rollout costs 4 IPC roundtrips × multi-MB JSON blob serialization. GPU at 0%
+  because workers never get out of IPC long enough to dispatch a forward pass.
+- Filed **6-002d** at `docs/tasks/backlog/6-002d-blob-ipc-throughput.md` with
+  the full diagnosis transcript and three optimization candidates (delta
+  snapshots, msgpack, server-side opaque-ID cache).
+
+**Test counts at session close:** Node 77/77 (was 76); Python unit 462/462;
+import-linter 2/2.
+
+**Why it stopped here:** Throughput optimization is its own multi-step task;
+the closure-barrier diagnosis was the first ask and it's now fully closed.
 
 **What was done (2026-05-10 02:00 → 02:15 UTC, 6-002c first-phase + 6-007 attempted):**
 
