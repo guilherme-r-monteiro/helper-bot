@@ -9,26 +9,26 @@ device: auto
 
 data_collector: mcts
 mcts:
-  simulations: 32
+  simulations: 16
   c_puct: 1.5
   batch_size: 8
 
 workers:
-  count: 8
+  count: 4
 
 worker_device: cuda
 
-replay_capacity: 50000
+replay_capacity: 20000
 shutdown_timeout_seconds: 30
 max_total_train_steps: 0
 max_wall_time_seconds: 3600
-checkpoint_interval_steps: 500
+checkpoint_interval_steps: 200
 
 eval:
   games: 4
   threshold: 0.55
   min_games: 2
-  interval_steps: 200
+  interval_steps: 100
   opponent: heuristic
 
 network:
