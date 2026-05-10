@@ -31,6 +31,40 @@ describe('blob-snapshot pipeline-prune regression (6-002c)', () => {
         expect(() => engine.applyAction('tgt', action)).not.toThrow();
     });
 
+    it('prunes self-method-no-args SimpleStep when owner not found — depth-3 DFS clean', () => {
+        const engine = freshEngineWithGame(100, 'src');
+        let view = { legalActions: engine._enumerateLegalActions(engine._games.get('src').game) };
+        for (let i = 0; i < 5; i++) view = engine.applyAction('src', view.legalActions[0]);
+        const blob = engine.snapshot('src', { mode: 'blob' });
+        let counter = 0;
+        let failures = 0;
+        function explore(blob, depth, maxDepth) {
+            if (depth >= maxDepth) return;
+            const h = `e-${counter++}`;
+            const r = engine.restore(blob, h);
+            if (!r.legalActions || r.legalActions.length === 0) {
+                engine.closeGame(h);
+                return;
+            }
+            for (let i = 0; i < r.legalActions.length; i++) {
+                const ch = `e-${counter++}`;
+                engine.restore(blob, ch);
+                try {
+                    engine.applyAction(ch, r.legalActions[i]);
+                    const cb = engine.snapshot(ch, { mode: 'blob' });
+                    engine.closeGame(ch);
+                    explore(cb, depth + 1, maxDepth);
+                } catch (e) {
+                    failures += 1;
+                    engine.closeGame(ch);
+                }
+            }
+            engine.closeGame(h);
+        }
+        explore(blob, 0, 3);
+        expect(failures).toBe(0);
+    });
+
     it('prunes HandlerMenuPrompt with stripped properties — house pick after restore succeeds', () => {
         const engine = freshEngineWithGame(100, 'src');
         let view = { legalActions: engine._enumerateLegalActions(engine._games.get('src').game) };

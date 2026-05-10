@@ -669,8 +669,8 @@ function _rebindClosures(nodes, realized) {
             if (meta.kind === 'self-method-no-args' && typeof meta.method === 'string') {
                 if (closureThis && typeof closureThis[meta.method] === 'function') {
                     bearer.instance[field] = closureThis[meta.method].bind(closureThis);
-                    continue;
                 }
+                continue;
             }
             if (typeof meta.src === 'string') {
                 const fn = _reevalClosure(meta.src, closureThis || bearer.instance);
