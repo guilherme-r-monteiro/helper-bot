@@ -344,14 +344,24 @@ function _isInertPrompt(step) {
         return false;
     }
     const ctorName = step.constructor && step.constructor.name;
+    if (ctorName === 'SimpleStep' && typeof step.continueFunc !== 'function') {
+        return true;
+    }
     if (ctorName !== 'HandlerMenuPrompt') {
         return false;
     }
     const props = step.properties;
     if (!props || typeof props !== 'object') {
-        return false;
+        return true;
     }
     const handlers = props.handlers;
+    if (
+        handlers === undefined &&
+        props.cardHandler === undefined &&
+        props.choiceHandler === undefined
+    ) {
+        return true;
+    }
     if (Array.isArray(handlers) && handlers.some((h) => typeof h !== 'function')) {
         return true;
     }

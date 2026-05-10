@@ -1,5 +1,5 @@
 ---
-updated: 2026-05-10T00:30:00Z
+updated: 2026-05-10T02:15:00Z
 mode: BUILD
 phase: 6
 ---
@@ -7,24 +7,30 @@ phase: 6
 ## Current State
 
 **Mode:** BUILD
-**Active task:** none — 6-006b just landed in review (10 new unit tests; minimum-viable scope: full multi-process resume integration test deferred to 6-006b/2)
-**Tasks in review:** 6-009b, 6-009c, 6-006b (this session); 6-006 (older, unchanged)
+**Active task:** none — 6-007 soak attempted on gpu-host, blocked by closure-barrier; 6-002c first-phase fixes shipped (2/2 regression tests added; failure point moved from step 0 to step 5). Remaining work filed as backlog/6-002c-closure-barrier-deep-rebind.md.
+**Tasks in review:** 6-009b, 6-009c, 6-006b; 6-006 (older, unchanged)
 **Phase:** 6 of 11 — MCTS + AlphaZero
 **PRD status:** Approved (REQ-021 added 2026-05-06)
 **Architecture status:** Approved (ADR-010 reflects path B closure-barrier limitation)
-**Branch tip:** `feat/phase-6-search-time-game-model` at `eeddf0b` (6-009c); 6-006b uncommitted on top.
+**Branch tip:** `feat/phase-6-search-time-game-model` at `4637fa3` (6-007 config); 6-002c first-phase fixes uncommitted on top.
 
 ## Resume Here
 
-Next: sync branch to gpu-host over vpn0 and run 6-007 (1-hour stability soak).
-Per global memory `gpu-host-wireguard.md` and `project_training_target.md`,
-training belongs on gpu-host (RTX 4000 Ada, 32 cores, 62 GB).
+Next: continue 6-002c (closure-barrier deep rebind). First-phase prune fixes
+landed in this session — see `docs/tasks/backlog/6-002c-closure-barrier-deep-rebind.md`
+for the diagnosis transcript and the third failure mode that remains
+(`this.checkForPhaseEnding is not a function` from a misrebound closure
+in `_rebindClosures`/`_pickClosureThis`).
 
-Read: `docs/tasks/backlog/6-007-1hour-stability-run.md`.
+After 6-002c lands, retry the 6-007 1h soak — branch + config + gpu-host
+env are already in place. Launcher: `ssh gpu-host 'bash /tmp/run-6-007.sh'`.
 
-gpu-host setup: `ssh gpu-host`, then ensure pyenv 3.12 + nvm 22 are
-active per memory; clone or update the branch; `uv sync`; run training with
-`--checkpoint-interval-steps 1000` so the multi-day successor can resume.
+gpu-host facts (already verified):
+- pyenv 3.12.7 + nvm node v22.22.2 installed; `uv-sync-once.sh` activates them.
+- 32 cores, RTX 4000 Ada (20 GB), torch 2.7.1+cu118 with CUDA available.
+- `~/helper-bot` checkout was at the new tip (4637fa3) before this session;
+  needs another `git push gpu-host HEAD:feat/phase-6-search-time-game-model`
+  after committing the 6-002c first-phase fixes.
 
 The pieces 6-009c shipped that 6-009d will consume:
 
@@ -78,6 +84,47 @@ cd python && uv run lint-imports
   - **6-009d** 50-game strength test on gpu-host (closes original 6-009 acceptance).
 
 ## Last Session Summary
+
+**What was done (2026-05-10 02:00 → 02:15 UTC, 6-002c first-phase + 6-007 attempted):**
+
+- Synced branch to gpu-host (configured `receive.denyCurrentBranch=updateInstead`,
+  added `gpu-host` SSH remote, pushed). Verified 462/462 unit + 74/74 Node
+  tests pass on gpu-host; torch+CUDA OK.
+- Wrote `python/configs/train.alphazero.1h-stability.yaml` (8 workers, 200 sims,
+  50k replay, 1000-step ckpt cadence) and committed at `4637fa3`.
+- 1h soak run #1: failed with `MODULE_NOT_FOUND` for `_seeded-random.js` — workers
+  were spawning the bridge under system Node 12 instead of nvm Node 22.
+- 1h soak run #2 (with `--node /root/.nvm/versions/node/v22.22.2/bin/node`):
+  failed with `illegal-action: this.continueFunc is not a function` on every
+  game start. 4246 worker.error events / 0 successful episodes in ~5 min.
+- Diagnosed locally with a pure-Node DFS reproducer + a Python MctsPolicy
+  reproducer. Three sequential failure modes identified; first two fixed.
+- **Fix 1 (shipped):** prune `SimpleStep` from restored `GamePipeline` when
+  `typeof continueFunc !== 'function'`. Path B's `_isInertPrompt` only handled
+  `HandlerMenuPrompt` before; SimpleStep instances serialize without their
+  closure and would crash with "continueFunc is not a function" on the next
+  pipeline `continue()`.
+- **Fix 2 (shipped):** prune `HandlerMenuPrompt` when `properties` is missing or
+  when none of `handlers` / `cardHandler` / `choiceHandler` are present.
+  Without this, post-restore house-pick clicks crashed with
+  "Cannot read properties of undefined (reading '0')".
+- **Failure 3 (filed):** `this.checkForPhaseEnding is not a function`. Root cause
+  is in `_rebindClosures` — `_pickClosureThis` reattaches the rebuilt closure
+  to the wrong owner (often `Game`) instead of the `ActionWindow` that owns
+  the method. Documented in `docs/tasks/backlog/6-002c-closure-barrier-deep-rebind.md`.
+- Net effect on the MctsPolicy local repro: failure point moved from step 0
+  → step 5 (across 3 seeded runs). Two new vitest regression tests added
+  (`node/test/unit/bridge/blob-snapshot-prune-regression.test.js`).
+
+**Test counts at session close:**
+- Node: 76/76 (was 74; +2 prune regression).
+- Python unit: 462/462 (unchanged).
+- Import-linter contracts: 2/2 kept.
+
+**Why it stopped here:** Phase-3 closure-barrier fix needs `_rebindClosures`
+instrumentation + a more nuanced owner-detection heuristic; that's tractable
+but multi-step. Stopping after shipping the first two fixes + diagnostic
+backlog file so 6-002c can resume cleanly.
 
 **What was done (2026-05-10 00:00 → 00:30 UTC, 6-006b minimum-viable slice):**
 
