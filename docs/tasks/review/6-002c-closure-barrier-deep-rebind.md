@@ -1,12 +1,29 @@
 ---
 id: 6-002c
 title: Closure-barrier deep rebind — fix `_rebindClosures` reattaching wrong `this`
-status: backlog
+status: review
 phase: 6
 prd-ref: REQ-014
 created: 2026-05-10
 updated: 2026-05-10
 ---
+
+## Status: All three failure modes resolved
+
+Phase-1 and phase-2 fixes shipped on `feat/phase-6-search-time-game-model`:
+
+- `59268b3` — Phase 1: prune `SimpleStep` with missing `continueFunc`; prune
+  `HandlerMenuPrompt` with stripped `properties`.
+- `f359c2d` — Phase 2: in `_rebindClosures`, drop `self-method-no-args`
+  closures whose owner is unreachable in the referrer graph (instead of
+  falling through to `_reevalClosure(src, bearer.instance)` which re-evals
+  the closure with `this = SimpleStep` and crashes at runtime).
+
+Verification: 3/3 vitest regression tests
+(`node/test/unit/bridge/blob-snapshot-prune-regression.test.js`); local
+Python `MctsPolicy(simulations=200)` repro went from 0/0 successful steps
+to 8/8 with zero `worker.error`. The next blocker for 6-007 is throughput,
+filed as `docs/tasks/backlog/6-002d-blob-ipc-throughput.md`.
 
 ## Objective
 

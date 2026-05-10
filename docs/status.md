@@ -1,5 +1,5 @@
 ---
-updated: 2026-05-10T15:00:00Z
+updated: 2026-05-10T15:30:00Z
 mode: BUILD
 phase: 6
 ---
@@ -8,11 +8,11 @@ phase: 6
 
 **Mode:** BUILD
 **Active task:** none — closure-barrier fully closed (6-002c phases 1+2 shipped; 3 regression tests). 6-007 soak no longer crashes but blocks on blob-IPC throughput (zero episodes complete in 35min). Filed 6-002d as the next gating task.
-**Tasks in review:** 6-009b, 6-009c, 6-006b; 6-006 (older, unchanged)
+**Tasks in review:** 6-009b, 6-009c, 6-006b, 6-002c; 6-006 (older, unchanged)
 **Phase:** 6 of 11 — MCTS + AlphaZero
 **PRD status:** Approved (REQ-021 added 2026-05-06)
 **Architecture status:** Approved (ADR-010 reflects path B closure-barrier limitation)
-**Branch tip:** `feat/phase-6-search-time-game-model` at `4ef1798` (smoke-tuned 6-007 config); 6-002d backlog file uncommitted.
+**Branch tip:** `feat/phase-6-search-time-game-model` at `6e4280e` (6-002d filed). Working tree clean except for ambient artifact noise (eval reports, latency micro-bench JSON, run dirs).
 
 ## Resume Here
 
