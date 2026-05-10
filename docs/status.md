@@ -12,7 +12,7 @@ phase: 6
 **Phase:** 6 of 11 — MCTS + AlphaZero
 **PRD status:** Approved (REQ-021 added 2026-05-06)
 **Architecture status:** Approved (ADR-010 reflects path B closure-barrier limitation)
-**Branch tip:** `feat/phase-6-search-time-game-model` at `6e4280e` (6-002d filed). Working tree clean except for ambient artifact noise (eval reports, latency micro-bench JSON, run dirs).
+**Branch tip:** `feat/phase-6-search-time-game-model` at `e5c111d` (docs refresh; 6-002c moved to review). Working tree clean except for ambient artifact noise (eval reports, latency micro-bench JSON, run dirs).
 
 ## Resume Here
 
