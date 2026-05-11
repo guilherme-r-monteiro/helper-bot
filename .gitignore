@@ -36,6 +36,7 @@ runs/warm-start/*
 replays/
 evaluations/*
 !evaluations/req-005-heuristic-vs-random/
+!evaluations/phase-6-stability/
 
 crucibot/
 *.onnx

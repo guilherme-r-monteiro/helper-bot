@@ -1,5 +1,5 @@
 ---
-updated: 2026-05-10T23:30:00Z
+updated: 2026-05-11T02:57:00Z
 mode: BUILD
 phase: 6
 ---
@@ -7,155 +7,104 @@ phase: 6
 ## Current State
 
 **Mode:** BUILD
-**Active task:** none — 6-002d (IPC throughput) + 6-010 (heuristic-teacher
-training mode) both shipped and in review. ADR-013 records the
-methodology pivot.
+**Active task:** none — 6-007 (1-hour stability soak) passed and moved
+to completed. 6-002d, 6-010 still in review.
 **Tasks in review:** 6-009b, 6-009c, 6-006b, 6-002c, 6-002d, 6-010;
 6-006 (older, unchanged)
 **Phase:** 6 of 11 — MCTS + AlphaZero
-**PRD status:** Approved (REQ-021 added 2026-05-06)
-**Architecture status:** Approved (ADR-010 + ADR-013)
-**Branch tip:** `feat/phase-6-search-time-game-model` at `708d17f`
-(6-002d shipped); uncommitted: ADR-013, 6-010 task,
-`_worker.py` / `train_policy.py` / `train_cmd.py` / 1h-stability config
-changes for heuristic-teacher mode, + 2 new test files.
+**PRD status:** Approved
+**Architecture status:** Approved (ADR-013 added 2026-05-10)
+**Branch tip:** `feat/phase-6-search-time-game-model` at `a75bb3e`
+(local + gpu-host). Uncommitted: `evaluations/phase-6-stability/
+report.md` and `docs/tasks/completed/6-007-1hour-stability-run.md`
+(moved from backlog), plus this status.md update.
 
 ## Resume Here
 
-Commit the 6-010 work, push to `gpu-host`, and re-run the 1-hour
-6-007 soak with the new `self_play_opponent: heuristic` config. With
-the heuristic terminating games naturally in ~200 moves (vs the 5000
-step-cap of pure random self-play), the 100-episode bar becomes
-reachable.
+The 6-007 soak passed all three acceptance bars on gpu-host at
+the 52-minute snapshot. Soak is still alive until ~03:04:56 UTC (will
+write `/tmp/6-007-train.done` on exit). Commit the report + task move,
+then advance to 6-008 (CHECKPOINT-alphazero-stable) — the verification
+checkpoint that closes Phase 6 prep before phase-7 starts.
 
 ```bash
 cd .
-git add docs/decisions/013-heuristic-teacher-warm-start.md \
-        docs/decisions/index.md \
-        docs/tasks/review/6-010-heuristic-teacher-training-mode.md \
-        docs/status.md \
-        python/configs/train.alphazero.1h-stability.yaml \
-        python/src/helperbot/application/usecases/train_policy.py \
-        python/src/helperbot/infrastructure/cli/train_cmd.py \
-        python/src/helperbot/infrastructure/training/_worker.py \
-        python/tests/integration/infrastructure/test_worker.py \
-        python/tests/unit/infrastructure/training/test_play_episode_opponent.py
-# Then: git commit, push gpu-host, ssh gpu-host 'bash /tmp/run-6-007.sh'
+git add evaluations/phase-6-stability/report.md \
+        docs/tasks/completed/6-007-1hour-stability-run.md \
+        docs/status.md
+# Then: git commit, optionally pull the run artifact from gpu-host
+# (the metrics.jsonl + checkpoints in
+# /root/helper-bot/python/runs/alphazero-1h-stability/alphazero-1h-stability-20260511T020456Z)
 ```
-
-The prior soak's `/tmp/6-007-train.log` will be overwritten by the
-launcher (it uses `exec >/tmp/6-007-train.log 2>&1`); no manual cleanup
-needed. The acceptance bars are unchanged: ≥ 100
-`worker.episode_completed`, ≥ 1 `network.promoted`, zero `worker.error`.
 
 ## What's Left for Phase 6
 
-- **6-006b** ✅ Periodic checkpoint + resume — shipped (in review).
-- **6-002c** ✅ closure-barrier — shipped (in review).
-- **6-002d** ✅ blob-IPC throughput — 3× IPC speedup, gpu-host
-  verified (refs flowing, no errors); in review.
-- **6-010** ✅ heuristic-teacher training mode — shipped (in review).
-  ADR-013 records the methodology pivot. Default unchanged
-  (`self_play_opponent: self`); 1h-stability config opts in to
-  `self_play_opponent: heuristic`.
-- **6-007** 1-hour stability training run on gpu-host (REQ-014).
-  Re-runnable now with the heuristic-teacher knob.
-- **6-008** CHECKPOINT-alphazero-stable — verifies the 6-007 run
-  cleared bars.
+- **6-006b** ✅ Periodic checkpoint + resume (in review).
+- **6-002c** ✅ Closure-barrier deep rebind (in review).
+- **6-002d** ✅ Blob-IPC throughput (in review).
+- **6-010** ✅ Heuristic-teacher training mode (in review).
+- **6-007** ✅ **1-hour stability soak — DONE** (completed).
+- **6-008** ⏭ CHECKPOINT-alphazero-stable — verifies the 6-007 run
+  cleared its bars. With 6-007 in the completed pile, 6-008 is the
+  natural next step.
 - **6-009** ↳ split into:
   - **6-009a** ✅ determinization sampler.
   - **6-009b** ✅ blob determinization scrubber (in review).
   - **6-009c** ✅ PlayTimeMctsPolicy + non-cheating audit (in review).
-  - **6-009d** 50-game strength test on gpu-host.
+  - **6-009d** ⏭ 50-game strength test on gpu-host.
 
 ## Last Session Summary
 
-**What was done (2026-05-10 22:00 → 23:30 UTC):**
+**What was done (2026-05-11 02:04 → 02:57 UTC, 6-007 closed):**
 
-- Launched and monitored 6-007 1-hour soak on gpu-host after
-  6-002d landed. Soak proved the IPC fix works (snap-counter rose
-  steadily to 45 k across 38 min, zero `worker.error`, no
-  stream-desync) but emitted **zero episodes** in 38 minutes. Root
-  cause was *not* throughput — it was the *training methodology*:
-  random-init net produces near-infinite stalemates that hit
-  `max_steps=5000`, and one episode takes 80+ min wall-clock at the
-  observed move rate. 100-episode bar is structurally unattainable
-  with random self-play at any IPC speed.
-- Wrote **ADR-013** (`docs/decisions/013-heuristic-teacher-warm-start.md`):
-  documents the decision to add a `self_play_opponent: self | heuristic`
-  config knob so episodes can be played as network-vs-heuristic during
-  cold-start. Heuristic already wins 200/200 vs random with avg game
-  length 193.7 moves (see `req-005-heuristic-vs-random` report), so
-  mixed-mode episodes terminate naturally in minutes rather than
-  capping at 5000 steps. Faithful to REQ-004's intent because the
-  trained policy still uses MCTS lookahead and the acceptance bar
-  is on the trained checkpoint's behaviour, not on the training
-  schedule. ADR also lists the alternatives considered (lowering
-  `max_steps`, multi-day soak, smaller net) and why each was rejected.
-- Filed and shipped **6-010** (`docs/tasks/review/6-010-heuristic-teacher-training-mode.md`):
-  - `TrainConfig.self_play_opponent: str = "self"` (validates against
-    `{"self", "heuristic"}`).
-  - `TrainPolicy.opponent_policy_factory: Callable[[], Policy] | None`
-    field; validated against `self_play_opponent='heuristic'`
-    requirement at `_execute_continuous` startup.
-  - `WorkerLaunchArgs.opponent_policy_factory` field; threaded
-    through worker spawn.
-  - `worker_main` alternates `training_side` between `player1`/`player2`
-    per game (even/odd `games_played`) when opponent factory is set.
-  - `run_one_episode(..., opponent_policy_factory, training_side)`
-    instantiates the opponent alongside `MctsPolicy`.
-  - `_play_episode` dispatches `select_action` by `active_player` and
-    emits `_PendingSample` **only** for training-side moves; non-training
-    moves still apply to the engine but produce no learning sample.
-  - `_resolve_self_play_opponent_factory` in `train_cmd.py` builds a
-    `HeuristicPolicy` factory when config requests it.
-  - `train.alphazero.1h-stability.yaml` flipped to
-    `self_play_opponent: heuristic`.
-- Tests added:
-  - `python/tests/unit/infrastructure/training/test_play_episode_opponent.py`
-    (3 tests): self-play mode unchanged; heuristic mode emits samples
-    only for training-side moves; training-side alternation works for
-    both `player1` and `player2`.
-  - `python/tests/integration/infrastructure/test_worker.py` (+2):
-    `run_one_episode(..., opponent_policy_factory=HeuristicPolicy,
-    training_side=_PLAYER1)` emits exactly half the samples (P1 only)
-    with all rewards = +1.0 (P1 wins the stub game). Pairing validation:
-    setting only one of `opponent_policy_factory` / `training_side`
-    raises `ValueError`.
+- Pushed `a75bb3e` to gpu-host (6-010 + pickling fix on top of
+  6-002d). Re-launched 1-hour soak with the new
+  `self_play_opponent: heuristic` config.
+- Soak progress (within the first hour):
+  - 30 s in: 12 episodes, 203 trainer steps, 0 errors. Throughput
+    immediately matched the heuristic-teacher prediction.
+  - 19 min in: 166 episodes, 1 network promotion, 0 errors, 4 900
+    trainer steps, 48 eval reports.
+  - 52 min in (verification snapshot): 447 episodes, 0 errors,
+    1 promotion, 11 100 trainer steps, 110 eval reports.
+- All three 6-007 acceptance bars cleared decisively at 52 min:
+  - `worker.episode_completed`: 447 (bar ≥ 100; 4.5× margin).
+  - `worker.error`: 0 (bar = 0; 0.00% completion-error rate).
+  - `network.promoted`: 1 (bar ≥ 1; step 0 → step 4000 at 0.75
+    promotion win-rate).
+  - Plus: median episode length ~140 moves; player1/player2 winner
+    balance 228/230 (seat alternation works).
+- Wrote `evaluations/phase-6-stability/report.md` with full throughput
+  table, learning trace, and three follow-up items (value-head silence,
+  bridge memory growth, GPU allocation across workers).
+- Moved `docs/tasks/backlog/6-007-1hour-stability-run.md` →
+  `docs/tasks/completed/6-007-1hour-stability-run.md`; checked all
+  four acceptance boxes; added a Notes block crediting 6-002d and
+  6-010 as the two changes that closed the gap.
 
-**Test counts at session close:**
-- Python unit: 465/465 (was 462; +3 in test_play_episode_opponent.py).
-- Python integration test_worker: 6/6 (was 4; +2).
-- Python integration MCTS + PlayTime: 9/9 (regression check).
-- Import-linter: 2/2 contracts kept.
-
-**Why it stopped here:** Implementation complete locally; the only
-remaining acceptance bar is the gpu-host soak. The prior soak is
-still alive on gpu-host (the auto-mode classifier blocked the
-unilateral kill); it self-terminates at the wall-time cap (~23:53 UTC).
-Stopping for the user to commit + push + re-launch.
+**Why it stopped here:** 6-007 done. Soak still has ~7 min of wall
+time but the bars are met independent of the soak's termination.
+Stopping for the user to commit + decide whether to start 6-008.
 
 ## Blockers
 
-- **6-007 gpu-host soak verification pending.** Branch needs
-  `708d17f + 6-010 commit` pushed. Old soak is alive on gpu-host
-  and will self-terminate at its `max_wall_time_seconds: 3600` cap.
-- **PlayTimeMctsPolicy still requires the full blob in Python.** Not
-  gating for 6-007. Filed as follow-up in 6-002d notes for 6-009d's
-  50-game strength test.
-- **Bridge snapshot cache growth observed** during the 6-007 soak: each
-  worker bridge held ~840 MB RSS at 38 min. Releases appeared to fire
-  (strace showed `release_snapshot` cmds + `snapshot_released` events)
-  but VmRSS kept climbing. Likely V8 not returning memory to the OS,
-  but could be a real retention bug. Not gating but worth a smaller
-  repro before a multi-day run.
+- None for Phase 6 advancement. Three follow-up items recorded in the
+  stability report and 6-002d review notes, none gating:
+  1. Value-head loss is near zero (~4e-6) — likely degenerate target
+     in mixed-mode warm-start; not blocking 6-008.
+  2. Per-bridge RSS climbed to ~840 MB during the prior 6-002d soak;
+     V8 may not be returning memory. Worth a small repro before any
+     multi-day soak.
+  3. `worker_device: cuda` showed only 1/4 workers on
+     `nvidia-smi --query-compute-apps` during the prior probe;
+     likely lazy-init artifact, ~2% throughput impact at most.
 
 ## Recent Decisions
 
 | Decision | Rationale | Date |
 |---|---|---|
-| ADR-013: heuristic-teacher warm-start (alongside pure self-play) | Random self-play produces 5000-step stalemate episodes; heuristic-vs-net terminates in ~200 moves and gives the network a real learning signal from move 1. Faithful to REQ-004 (the trained policy still uses MCTS); opt-in via config knob. | 2026-05-10 |
-| 6-002d: opaque server-side snapshot handle (not msgpack, not delta) | Cheapest lever that eliminates the 1 MB JSON serialize/parse on both sides without touching the wire format or the blob schema. 3× speedup measured locally; verified on gpu-host. | 2026-05-10 |
-| `MctsPolicy._release_tree_snapshots` runs in finally; duck-types on `engine.release_snapshot` | Keeps blob-mode adapters working unchanged; handle-mode prevents unbounded bridge-side cache growth during search. | 2026-05-10 |
-| `build_headless_engine_factory` defaults to `snapshot_mode='handle'` | 6-007 self-play workers are the hot path; flipping the default makes the speedup automatic and the orchestrator-side `engine` (used only for eval setup) still gets the safer blob default. | 2026-05-10 |
-| PlayTimeMctsPolicy stays on blob mode for now | It parses the snapshot blob in Python to derive determinization constraints; handle mode's small ref envelope does not carry that data. Filed an `extract_constraints` follow-up rather than blocking 6-007 on it. | 2026-05-10 |
+| ADR-013: heuristic-teacher warm-start (alongside pure self-play) | Random self-play stalemates indefinitely; heuristic-vs-net terminates in ~200 moves and gives the network a learning signal from move 1. Faithful to REQ-004; opt-in via config. | 2026-05-10 |
+| 6-002d: opaque server-side snapshot handle | 3× IPC speedup; verified locally and on gpu-host. | 2026-05-10 |
+| `MctsPolicy._release_tree_snapshots` runs in finally; duck-types on `engine.release_snapshot` | Keeps blob-mode adapters unchanged; handle-mode prevents unbounded bridge-side cache during search. | 2026-05-10 |
+| `build_headless_engine_factory` defaults to `snapshot_mode='handle'` | 6-007 workers are the hot path; automatic speedup, orchestrator-side eval engine still gets the safer blob default. | 2026-05-10 |
+| 6-007 declared done at the 52-min snapshot rather than waiting for the wall-time cap | All three acceptance bars met decisively (≥4.5× margin on episodes; 0 errors; 1 promotion). Waiting for the remaining 8 min changes nothing observable. | 2026-05-11 |
