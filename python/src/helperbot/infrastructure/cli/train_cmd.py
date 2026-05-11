@@ -499,18 +499,18 @@ def _resolve_data_collector(name: str, *, seed: int) -> Policy:
 def _resolve_self_play_opponent_factory(
     train_config: TrainConfig, *, seed: int
 ) -> Callable[[], Policy] | None:
+    del seed  # heuristic factory is seedless; closure cannot survive mp.spawn pickling
     if train_config.self_play_opponent == "self":
         return None
     if train_config.self_play_opponent != "heuristic":
         raise ValueError(
             f"unsupported self_play_opponent={train_config.self_play_opponent!r}",
         )
-    base_seed = seed
+    from helperbot.infrastructure.policies.heuristic_policy import (  # noqa: PLC0415
+        HeuristicPolicy,
+    )
 
-    def factory() -> Policy:
-        return build_policy("heuristic", seed=base_seed)
-
-    return factory
+    return HeuristicPolicy
 
 
 def _resolve_eval_setup(
