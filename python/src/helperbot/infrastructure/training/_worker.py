@@ -46,6 +46,7 @@ class WorkerLaunchArgs:
     queue: Any
     shutdown_event: MpEvent
     queue_put_timeout: float = 1.0
+    opponent_policy_factory: Callable[[], Any] | None = None
 
 
 def worker_main(args: WorkerLaunchArgs) -> None:
@@ -67,6 +68,11 @@ def worker_main(args: WorkerLaunchArgs) -> None:
                 break
             game_seed = rng.randrange(1 << 31)
             deck_a, deck_b = _select_deck_pair(args.deck_pool, rng)
+            training_side = (
+                (_PLAYER1 if games_played % 2 == 0 else _PLAYER2)
+                if args.opponent_policy_factory is not None
+                else None
+            )
             try:
                 episode = run_one_episode(
                     engine=engine,
@@ -81,6 +87,8 @@ def worker_main(args: WorkerLaunchArgs) -> None:
                     c_puct=args.c_puct,
                     batch_size=args.batch_size,
                     device=args.device,
+                    opponent_policy_factory=args.opponent_policy_factory,
+                    training_side=training_side,
                 )
             except Exception as exc:
                 _put_with_shutdown(
@@ -159,11 +167,21 @@ def run_one_episode(
     batch_size: int = 1,
     device: torch.device | str = "cpu",
     max_steps: int = _DEFAULT_MAX_STEPS,
+    opponent_policy_factory: Callable[[], Any] | None = None,
+    training_side: str | None = None,
 ) -> WorkerEpisode:
     if not isinstance(engine, IGameEngine):
         raise TypeError("engine must implement IGameEngine")
     if not isinstance(engine, IExpandEngine):
         raise TypeError("engine must implement IExpandEngine (snapshot/restore/apply/close)")
+    if (opponent_policy_factory is None) != (training_side is None):
+        raise ValueError(
+            "opponent_policy_factory and training_side must be set together (or neither)",
+        )
+    if training_side is not None and training_side not in (_PLAYER1, _PLAYER2):
+        raise ValueError(
+            f"training_side must be {_PLAYER1!r} or {_PLAYER2!r}, got {training_side!r}",
+        )
 
     net = _load_network(
         schema=schema,
@@ -180,6 +198,8 @@ def run_one_episode(
         device=net.parameters().__next__().device,
     )
 
+    opponent = opponent_policy_factory() if opponent_policy_factory is not None else None
+
     view = engine.start_game(deck_a, deck_b, seed, game_id=game_id)
     policy.set_active_handle(view.game_id)
 
@@ -191,6 +211,8 @@ def run_one_episode(
             schema=schema,
             view=view,
             max_steps=max_steps,
+            opponent_policy=opponent,
+            training_side=training_side,
         )
     finally:
         engine.close(view.game_id)
@@ -241,12 +263,15 @@ def _play_episode(
     schema: EncodingSchema,
     view: Any,
     max_steps: int,
+    opponent_policy: Any | None = None,
+    training_side: str | None = None,
 ) -> tuple[tuple[EpisodeStep, ...], tuple[_PendingSample, ...], int, Any]:
     pending_steps: list[EpisodeStep] = []
     pending_samples: list[_PendingSample] = []
     last_state_hash = ""
     blacklisted: set[str] = set()
     n_steps = 0
+    mixed_mode = opponent_policy is not None and training_side is not None
 
     while view.terminal is None and n_steps < max_steps:
         if not view.legal_actions:
@@ -264,21 +289,13 @@ def _play_episode(
             break
         legal_actions = tuple(action for _, action in candidates)
 
-        chosen, visits = policy.select_action(state_obj, legal_actions)
+        is_training_move = (not mixed_mode) or (active_name == training_side)
+        if is_training_move:
+            chosen, visits = policy.select_action(state_obj, legal_actions)
+        else:
+            assert opponent_policy is not None  # established by mixed_mode
+            chosen, visits = opponent_policy.select_action(state_obj, legal_actions)
         chosen_index = legal_actions.index(chosen)
-
-        encoded_observation = encode(state_obj, schema)
-        zones, scalars = net.encode_observation(encoded_observation)
-        action_features = net.encode_actions(legal_actions)
-
-        sample = TrainingSample(
-            zone_indices=zones[0].detach().clone(),
-            scalars=scalars[0].detach().clone(),
-            action_features=action_features[0].detach().clone(),
-            chosen_action_index=chosen_index,
-            reward=0.0,
-            mcts_visits=visits,
-        )
 
         step = EpisodeStep(
             state=state_obj,
@@ -286,7 +303,20 @@ def _play_episode(
             action=chosen,
         )
         pending_steps.append(step)
-        pending_samples.append(_PendingSample(sample=sample, active_side=active_name))
+
+        if is_training_move:
+            encoded_observation = encode(state_obj, schema)
+            zones, scalars = net.encode_observation(encoded_observation)
+            action_features = net.encode_actions(legal_actions)
+            sample = TrainingSample(
+                zone_indices=zones[0].detach().clone(),
+                scalars=scalars[0].detach().clone(),
+                action_features=action_features[0].detach().clone(),
+                chosen_action_index=chosen_index,
+                reward=0.0,
+                mcts_visits=visits,
+            )
+            pending_samples.append(_PendingSample(sample=sample, active_side=active_name))
 
         wire = action_to_wire(chosen)
         view = engine.apply_action(view.game_id, wire)

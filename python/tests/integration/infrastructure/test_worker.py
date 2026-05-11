@@ -238,6 +238,82 @@ def test_worker_reads_published_network(
     assert second.n_steps == _DEPTH_LIMIT
 
 
+def test_worker_heuristic_teacher_mode_filters_samples_to_training_side(
+    run_dir: Path,
+    schema: EncodingSchema,
+    network_config: NetworkConfig,
+) -> None:
+    from helperbot.infrastructure.policies.heuristic_policy import HeuristicPolicy  # noqa: PLC0415
+
+    engine = _SelfPlayStubEngine()
+    result = run_one_episode(
+        engine=engine,
+        schema=schema,
+        network_config=network_config,
+        run_dir=run_dir,
+        seed=42,
+        game_id="worker-heuristic-teacher",
+        deck_a=("card-000",),
+        deck_b=("card-001",),
+        simulations=4,
+        device="cpu",
+        opponent_policy_factory=HeuristicPolicy,
+        training_side=_PLAYER1,
+    )
+
+    assert isinstance(result, WorkerEpisode)
+    # _DEPTH_LIMIT moves total; _PLAYER1 moves on even depths (0, 2) — 2 of 4.
+    assert result.n_steps == _DEPTH_LIMIT
+    assert len(result.steps) == _DEPTH_LIMIT
+    assert len(result.samples) == _DEPTH_LIMIT // 2
+    # Terminal winner is _PLAYER1 (depth-limit terminal hard-codes it),
+    # training side is _PLAYER1, so every emitted sample must be reward = +1.0.
+    rewards = {sample.reward for sample in result.samples}
+    assert rewards == {1.0}
+
+
+def test_worker_run_one_episode_validates_opponent_and_training_side_pairing(
+    run_dir: Path,
+    schema: EncodingSchema,
+    network_config: NetworkConfig,
+) -> None:
+    from helperbot.infrastructure.policies.heuristic_policy import HeuristicPolicy  # noqa: PLC0415
+
+    engine = _SelfPlayStubEngine()
+    # Setting opponent_policy_factory without training_side must raise.
+    with pytest.raises(ValueError, match="training_side"):
+        run_one_episode(
+            engine=engine,
+            schema=schema,
+            network_config=network_config,
+            run_dir=run_dir,
+            seed=5,
+            game_id="bad-pair-1",
+            deck_a=("card-000",),
+            deck_b=("card-001",),
+            simulations=4,
+            device="cpu",
+            opponent_policy_factory=HeuristicPolicy,
+            training_side=None,
+        )
+    # Setting training_side without factory must also raise.
+    with pytest.raises(ValueError, match="training_side"):
+        run_one_episode(
+            engine=engine,
+            schema=schema,
+            network_config=network_config,
+            run_dir=run_dir,
+            seed=5,
+            game_id="bad-pair-2",
+            deck_a=("card-000",),
+            deck_b=("card-001",),
+            simulations=4,
+            device="cpu",
+            opponent_policy_factory=None,
+            training_side=_PLAYER1,
+        )
+
+
 def test_worker_raises_when_no_published_network(
     tmp_path: Path,
     schema: EncodingSchema,

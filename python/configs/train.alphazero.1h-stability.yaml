@@ -23,6 +23,7 @@ shutdown_timeout_seconds: 30
 max_total_train_steps: 0
 max_wall_time_seconds: 3600
 checkpoint_interval_steps: 200
+self_play_opponent: heuristic
 
 eval:
   games: 4

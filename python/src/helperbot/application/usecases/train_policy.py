@@ -90,6 +90,7 @@ class TrainConfig:
     metric_channel_worker_error: str = "worker.error"
     checkpoint_interval_steps: int = 0
     resume_from: CheckpointId | None = None
+    self_play_opponent: str = "self"
 
     def __post_init__(self) -> None:  # noqa: PLR0912
         for name, value in (
@@ -146,6 +147,11 @@ class TrainConfig:
             raise ValueError(
                 f"checkpoint_interval_steps must be >= 0, got {self.checkpoint_interval_steps!r}",
             )
+        if self.self_play_opponent not in {"self", "heuristic"}:
+            raise ValueError(
+                f"self_play_opponent must be 'self' or 'heuristic', "
+                f"got {self.self_play_opponent!r}",
+            )
 
 
 @dataclass
@@ -183,6 +189,7 @@ class TrainPolicy:
     eval_player_factory: DataCollectorFactory | None = None
     eval_opponent: Policy | None = None
     engine_factory: EngineFactory | None = None
+    opponent_policy_factory: Callable[[], Policy] | None = None
 
     def __post_init__(self) -> None:
         if (self.data_collector is None) == (self.data_collector_factory is None):
@@ -400,6 +407,11 @@ class TrainPolicy:
         deck_pool_tuple: tuple[tuple[str, ...], ...] = tuple(
             tuple(str(card) for card in deck) for deck in deck_pool
         )
+        if config.self_play_opponent == "heuristic" and self.opponent_policy_factory is None:
+            raise ValueError(
+                "TrainConfig.self_play_opponent='heuristic' requires "
+                "TrainPolicy.opponent_policy_factory to be set",
+            )
 
         ctx = mp.get_context("spawn")
         mp_queue: Any = ctx.Queue(maxsize=config.queue_max_size)
@@ -422,6 +434,11 @@ class TrainPolicy:
                 engine_factory=self.engine_factory,
                 queue=mp_queue,
                 shutdown_event=shutdown_event,
+                opponent_policy_factory=(
+                    self.opponent_policy_factory
+                    if config.self_play_opponent == "heuristic"
+                    else None
+                ),
             )
             proc = ctx.Process(
                 target=worker_main,

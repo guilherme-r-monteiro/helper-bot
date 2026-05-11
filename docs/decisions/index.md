@@ -14,3 +14,4 @@
 | [010](010-search-state-snapshot-strategy.md) | Search-state snapshot strategy revisited — true blob snapshot + batched MCTS | Accepted | 2026-05-06 |
 | [011](011-continuous-loop-orchestration.md) | Continuous interleaved loop — orchestration concretes (process model, replay buffer, eval cadence, shutdown) | Accepted | 2026-05-08 |
 | [012](012-determinization-scrubber-permutation.md) | Determinization scrubber as pure permutation of existing card instances | Accepted | 2026-05-09 |
+| [013](013-heuristic-teacher-warm-start.md) | Heuristic-teacher warm-start training mode (alongside pure self-play) | Accepted | 2026-05-10 |

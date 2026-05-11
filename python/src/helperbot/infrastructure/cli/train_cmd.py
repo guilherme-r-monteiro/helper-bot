@@ -5,7 +5,7 @@ import functools
 import json
 import secrets
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -166,6 +166,7 @@ def _execute(args: argparse.Namespace) -> Any:
 
     factory = _resolve_data_collector_factory(collector_name, config_payload, engine=engine)
     eval_factory, eval_opponent = _resolve_eval_setup(config_payload, seed=args.seed)
+    opponent_factory = _resolve_self_play_opponent_factory(train_config, seed=args.seed)
     if factory is not None:
         use_case = TrainPolicy(
             engine=engine,
@@ -177,6 +178,7 @@ def _execute(args: argparse.Namespace) -> Any:
             eval_player_factory=eval_factory,
             eval_opponent=eval_opponent,
             engine_factory=engine_factory,
+            opponent_policy_factory=opponent_factory,
         )
     else:
         data_collector = _resolve_data_collector(collector_name, seed=args.seed)
@@ -190,6 +192,7 @@ def _execute(args: argparse.Namespace) -> Any:
             eval_player_factory=eval_factory,
             eval_opponent=eval_opponent,
             engine_factory=engine_factory,
+            opponent_policy_factory=opponent_factory,
         )
     return use_case.execute(
         config=train_config,
@@ -397,6 +400,7 @@ def _build_train_config(payload: Mapping[str, Any]) -> TrainConfig:
         queue_max_size=int(payload.get("queue_max_size", 1024)),
         worker_device=str(payload.get("worker_device", "cpu")),
         checkpoint_interval_steps=int(payload.get("checkpoint_interval_steps", 0)),
+        self_play_opponent=str(payload.get("self_play_opponent", "self")),
     )
 
 
@@ -490,6 +494,23 @@ def _resolve_data_collector(name: str, *, seed: int) -> Policy:
     if name not in available_policy_ids():
         raise ValueError(f"unknown data-collector policy {name!r}")
     return build_policy(name, seed=seed)
+
+
+def _resolve_self_play_opponent_factory(
+    train_config: TrainConfig, *, seed: int
+) -> Callable[[], Policy] | None:
+    if train_config.self_play_opponent == "self":
+        return None
+    if train_config.self_play_opponent != "heuristic":
+        raise ValueError(
+            f"unsupported self_play_opponent={train_config.self_play_opponent!r}",
+        )
+    base_seed = seed
+
+    def factory() -> Policy:
+        return build_policy("heuristic", seed=base_seed)
+
+    return factory
 
 
 def _resolve_eval_setup(
