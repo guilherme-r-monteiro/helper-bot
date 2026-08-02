@@ -4,6 +4,25 @@ HelperBot is a machine-learning agent that plays KeyForge end-to-end through the
 
 The system has three integration modes that share one logical "play a game" port: a headless in-process binding for training and benchmarks, a local-lobby integration over keyteki's socket protocol for human testing, and a live deployment connecting outbound to thecrucible.online for community play. Training runs in Python with PyTorch; inference at live-play time runs in Node.js alongside keyteki via an exported ONNX bundle. Code is organized in hexagonal / DDD layers, gated by a CI pipeline from day one.
 
+## Project status — paused, and unfinished
+
+This is an honest snapshot, not a pitch.
+
+**134 commits across 8 branches, all written between 2026-05-05 and 2026-05-11 — seven days.
+Nothing has been committed since.** The project is paused, not abandoned and not maintained.
+No release has been cut, no model is published, and there is no bot playing on
+thecrucible.online today.
+
+What does exist and works: the hexagonal domain layer, the replay system, the eval harness,
+the neural policy, and phase-6 search-time game modelling, each with tests and CI green at the
+point work stopped. What does not exist: a trained agent of demonstrated strength, the live
+deployment path end to end, and the long-run training results the architecture was built to
+support.
+
+Read it as a design and engineering artifact — architecture, ADRs, test strategy, and the
+spec-driven process in [`docs/`](docs/) are the point. If you are looking for a working
+KeyForge opponent, this is not that yet.
+
 ## Repository layout
 
 ```
@@ -77,4 +96,10 @@ CI runs the same Python and Node verification chains in parallel. The full local
 
 ## License
 
-[MIT](LICENSE).
+HelperBot's own code is [MIT](LICENSE).
+
+The [`keyteki`](https://github.com/keyteki/keyteki) engine is included as a **Git submodule**,
+not vendored — this repository tracks only a commit pointer, and none of keyteki's source is
+redistributed here. keyteki is licensed **AGPL-3.0**. Anyone running HelperBot against it, and
+in particular anyone deploying it as a network service, is bound by AGPL-3.0 for that
+component. The submodule is pinned and never modified.
